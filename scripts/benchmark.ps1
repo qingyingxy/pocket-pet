@@ -4,16 +4,19 @@ param(
     [ValidateRange(0, 10000)][int[]]$Records = @(0, 100, 1000),
     [switch]$Images,
     [switch]$SkipBuild,
+    [switch]$SideBySide,
     [switch]$Offline
 )
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$exe = Join-Path $repoRoot 'slint-preview\target\release\pocket-pet-slint.exe'
+$target = Join-Path $repoRoot 'slint-preview\target'
+if ($SideBySide) { $target = Join-Path $target 'compact' }
+$exe = Join-Path $target 'release\pocket-pet-slint.exe'
 if (!$SkipBuild) {
     if (!(Get-Command cargo -ErrorAction SilentlyContinue)) {
         $env:PATH = (Join-Path $env:USERPROFILE '.cargo\bin') + ';' + $env:PATH
     }
-    $buildArgs = @('build', '--release', '--locked', '--manifest-path', (Join-Path $repoRoot 'slint-preview\Cargo.toml'))
+    $buildArgs = @('build', '--release', '--locked', '--target-dir', $target, '--manifest-path', (Join-Path $repoRoot 'slint-preview\Cargo.toml'))
     if ($Offline) { $buildArgs += '--offline' }
     & cargo @buildArgs
     if ($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
@@ -76,7 +79,9 @@ foreach ($count in $Records) {
                 private_mib_mean = [Math]::Round($private.Average, 2); private_mib_peak = [Math]::Round($private.Maximum, 2)
             }
         }
-        $samples | Export-Csv -LiteralPath (Join-Path $scenario 'samples.csv') -NoTypeInformation -Encoding UTF8
+        $csvOptions = @{ Encoding = 'UTF8' }
+        if ($PSVersionTable.PSVersion.Major -lt 6) { $csvOptions.NoTypeInformation = $true }
+        $samples | Export-Csv -LiteralPath (Join-Path $scenario 'samples.csv') @csvOptions
         $results += [PSCustomObject]@{ records = $count; images = $imageCount; timings = $timings; phases = $phases; output = $scenario }
         Write-Output "Measured $count records / $imageCount images"
     } finally {

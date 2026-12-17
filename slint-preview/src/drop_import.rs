@@ -18,11 +18,13 @@ pub enum Payload {
 }
 
 pub fn decode_text(bytes: &[u8]) -> Result<String, String> {
-    if bytes.len() > MAX_TEXT_BYTES || bytes.len() % 2 != 0 {
+    if bytes.len() > MAX_TEXT_BYTES || !bytes.len().is_multiple_of(2) {
         return Err("文字过大或格式无效".into());
     }
     let utf16: Vec<u16> = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|b| u16::from_le_bytes([b[0], b[1]]))
         .take_while(|c| *c != 0)
         .collect();

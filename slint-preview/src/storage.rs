@@ -193,6 +193,7 @@ mod tests {
     }
     fn data() -> Data {
         Data {
+            next_note_id: 0,
             notes: vec![Note {
                 text: "需要恢复".into(),
                 images: vec!["batch/pic.png".into()],
@@ -204,6 +205,26 @@ mod tests {
                 ..Note::default()
             },
         }
+    }
+    #[test]
+    fn unchanged_state_save_rotates_the_previous_primary() {
+        let f = Fixture::new();
+        let value = data();
+        save(&f.0, "state", &value).unwrap();
+        save(&f.0, "state", &value).unwrap();
+        assert_eq!(
+            fs::read(f.0.join("state.backup.json")).unwrap(),
+            fs::read(f.0.join("state.json")).unwrap()
+        );
+    }
+    #[test]
+    fn blocked_legacy_normalization_leaves_primary_unchanged() {
+        let f = Fixture::new();
+        let legacy = br#"{"notes":[{"text":"old","images":[],"done":false}],"draft":{"text":"","images":[],"done":false}}"#;
+        fs::write(f.0.join("state.json"), legacy).unwrap();
+        fs::create_dir(f.0.join("state.tmp")).unwrap();
+        assert!(crate::Store::load(f.0.clone()).is_err());
+        assert_eq!(fs::read(f.0.join("state.json")).unwrap(), legacy);
     }
     #[test]
     fn corrupt_primary_restores_backup_and_preserves_original() {

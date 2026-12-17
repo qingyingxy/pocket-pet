@@ -3,31 +3,64 @@ use slint::Model;
 use std::collections::HashSet;
 
 // Existing entries keep their order; new records follow the focused entry.
-pub(super) fn reconcile(old: &[i32], incoming: &[i32], focus: Option<i32>) -> (Vec<i32>, usize) {
+pub(super) fn reconcile(
+    old: &[String],
+    incoming: &[String],
+    focus: Option<&str>,
+) -> (Vec<String>, usize) {
     let previous = focus
-        .and_then(|id| old.iter().position(|x| *x == id))
+        .and_then(|id| old.iter().position(|x| x == id))
         .unwrap_or(0);
-    let incoming_ids: HashSet<_> = incoming.iter().copied().collect();
+    let incoming_ids: HashSet<_> = incoming.iter().collect();
+    let mut seen = HashSet::new();
     let mut order: Vec<_> = old
         .iter()
-        .copied()
-        .filter(|id| incoming_ids.contains(id))
+        .filter(|id| incoming_ids.contains(id) && seen.insert((*id).clone()))
+        .cloned()
         .collect();
-    let existing_ids: HashSet<_> = order.iter().copied().collect();
+    let mut additions_seen: HashSet<String> = order.iter().cloned().collect();
     let additions: Vec<_> = incoming
         .iter()
-        .copied()
-        .filter(|id| !existing_ids.contains(id))
+        .filter(|id| additions_seen.insert((*id).clone()))
+        .cloned()
         .collect();
     let at = focus
-        .and_then(|id| order.iter().position(|x| *x == id))
+        .and_then(|id| order.iter().position(|x| x == id))
         .map(|i| i + 1)
         .unwrap_or(order.len());
     order.splice(at..at, additions);
     let selected = focus
-        .and_then(|id| order.iter().position(|x| *x == id))
+        .and_then(|id| order.iter().position(|x| x == id))
         .unwrap_or(previous.min(order.len().saturating_sub(1)));
     (order, selected)
+}
+
+fn restore_preferences(
+    preferences: &tray::Preferences,
+    incoming: &[String],
+) -> (Vec<String>, usize) {
+    reconcile(
+        &preferences.rail_order,
+        incoming,
+        preferences.rail_focus.as_deref(),
+    )
+}
+
+fn save_rail_preferences(
+    committed: &mut tray::Preferences,
+    dir: &Path,
+    order: &[String],
+    focus: Option<String>,
+) -> std::io::Result<bool> {
+    let mut next = committed.clone();
+    next.rail_order = order.to_vec();
+    next.rail_focus = focus;
+    if next == *committed {
+        return Ok(false);
+    }
+    next.save(dir)?;
+    *committed = next;
+    Ok(true)
 }
 
 fn position(rail: &RailWindow, pet: &PetWindow, prefer_left: bool) {
@@ -177,15 +210,14 @@ pub fn install(
         });
     }
     let preference = Rc::new(Cell::new(settings.borrow().rail_left));
-    let order = Rc::new(RefCell::new(Vec::<i32>::new()));
+    let order = Rc::new(RefCell::new(settings.borrow().rail_order.clone()));
+    let focus = Rc::new(RefCell::new(settings.borrow().rail_focus.clone()));
+    let rendered = Rc::new(Cell::new(false));
     {
-        let order = order.clone();
         let view = rail.as_weak();
         pet.on_rail_reset(move || {
-            order.borrow_mut().clear();
             if let Some(rail) = view.upgrade() {
                 clear_dust(&rail);
-                rail.set_current(0);
             }
         });
     }
@@ -203,15 +235,28 @@ pub fn install(
         let weak = rail.as_weak();
         let animal = pet.as_weak();
         let order = order.clone();
+        let focus = focus.clone();
+        let rendered = rendered.clone();
+        let settings = settings.clone();
+        let dir = dir.clone();
+        let weak_ui = ui.as_weak();
         pet.on_rail_updated(move || {
             let (Some(rail), Some(pet)) = (weak.upgrade(), animal.upgrade()) else {
                 return;
             };
             let incoming: Vec<_> = pet.get_rail_notes().iter().collect();
-            let ids: Vec<_> = incoming.iter().map(|n| n.id).collect();
+            let ids: Vec<_> = incoming.iter().map(|n| n.key.to_string()).collect();
             let old = order.borrow().clone();
-            let focus = old.get(rail.get_current() as usize).copied();
-            let (next, selected) = reconcile(&old, &ids, focus);
+            let active = if rendered.get() {
+                old.get(rail.get_current() as usize).cloned()
+            } else {
+                focus.borrow().clone()
+            };
+            let (next, selected) = if rendered.get() {
+                reconcile(&old, &ids, active.as_deref())
+            } else {
+                restore_preferences(&settings.borrow(), &ids)
+            };
             if rail.get_busy_id() >= 0
                 && !incoming
                     .iter()
@@ -219,7 +264,10 @@ pub fn install(
             {
                 clear_dust(&rail);
             }
-            let by_id: HashMap<_, _> = incoming.into_iter().map(|n| (n.id, n)).collect();
+            let by_id: HashMap<_, _> = incoming
+                .into_iter()
+                .map(|n| (n.key.to_string(), n))
+                .collect();
             let entries: Vec<_> = next
                 .iter()
                 .filter_map(|id| by_id.get(id).cloned())
@@ -235,14 +283,38 @@ pub fn install(
             } else if !next.is_empty() {
                 rail.set_empty_message(false);
             }
+            let next_focus = next.get(selected).cloned();
+            let save_error =
+                save_rail_preferences(&mut settings.borrow_mut(), &dir, &next, next_focus.clone())
+                    .err()
+                    .map(|error| error.to_string());
             *order.borrow_mut() = next;
+            *focus.borrow_mut() = next_focus;
+            rendered.set(true);
             rail.set_entries(ModelRc::new(VecModel::from(entries)));
             rail.set_current(selected as i32);
             rail.set_can_undo(pet.get_rail_undo());
+            if let Some(error) = save_error {
+                let weak_ui = weak_ui.clone();
+                let animal = animal.clone();
+                // Let sync and its success notices finish before revealing the save failure.
+                Timer::single_shot(Duration::ZERO, move || {
+                    if let (Some(ui), Some(pet)) = (weak_ui.upgrade(), animal.upgrade()) {
+                        reveal(&ui, &pet);
+                        report(&ui, error);
+                    }
+                });
+            }
         });
     }
     {
         let weak = rail.as_weak();
+        let animal = pet.as_weak();
+        let order = order.clone();
+        let focus = focus.clone();
+        let settings = settings.clone();
+        let dir = dir.clone();
+        let weak_ui = ui.as_weak();
         let last = Rc::new(Cell::new(Instant::now() - Duration::from_secs(1)));
         rail.on_step(move |delta| {
             let Some(rail) = weak.upgrade() else {
@@ -254,7 +326,22 @@ pub fn install(
             rail.set_menu_open(false);
             last.set(Instant::now());
             let max = rail.get_entries().row_count().saturating_sub(1) as i32;
-            rail.set_current((rail.get_current() + delta).clamp(0, max));
+            let selected = (rail.get_current() + delta).clamp(0, max);
+            rail.set_current(selected);
+            let next_focus = order.borrow().get(selected as usize).cloned();
+            *focus.borrow_mut() = next_focus.clone();
+            let save_result = save_rail_preferences(
+                &mut settings.borrow_mut(),
+                &dir,
+                &order.borrow(),
+                next_focus,
+            );
+            if let Err(error) = save_result {
+                if let (Some(ui), Some(pet)) = (weak_ui.upgrade(), animal.upgrade()) {
+                    reveal(&ui, &pet);
+                    report(&ui, error);
+                }
+            }
         });
     }
     {
@@ -280,10 +367,28 @@ pub fn install(
         });
     }
     {
+        let animal = pet.as_weak();
+        let view = rail.as_weak();
+        ui.on_summary_saved(move |id, text| {
+            let (Some(pet), Some(rail)) = (animal.upgrade(), view.upgrade()) else {
+                return;
+            };
+            for entries in [pet.get_rail_notes(), rail.get_entries()] {
+                if let Some((row, mut card)) =
+                    entries.iter().enumerate().find(|(_, card)| card.id == id)
+                {
+                    card.body = text.clone();
+                    entries.set_row_data(row, card);
+                }
+            }
+        });
+    }
+    {
         let weak = ui.as_weak();
         let animal = pet.as_weak();
         rail.on_detail(move |id| {
             if let (Some(ui), Some(pet)) = (weak.upgrade(), animal.upgrade()) {
+                ui.set_section(Section::Pending);
                 ui.set_expanded_id(-1);
                 ui.invoke_edit(id);
                 reveal(&ui, &pet);
@@ -405,30 +510,12 @@ fn clear_dust(rail: &RailWindow) {
     rail.set_backdrop(Image::default());
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn insert_without_displacing_focus_and_advance_on_completion() {
-        assert_eq!(
-            reconcile(&[1, 2, 3], &[1, 2, 3, 4, 5], Some(2)),
-            (vec![1, 2, 4, 5, 3], 1)
-        );
-        assert_eq!(
-            reconcile(&[1, 2, 4, 5, 3], &[1, 4, 5, 3], Some(2)),
-            (vec![1, 4, 5, 3], 1)
-        );
-        assert_eq!(reconcile(&[1], &[], Some(1)), (vec![], 0));
-        assert_eq!(reconcile(&[], &[7], None), (vec![7], 0));
-    }
-}
-
 fn refresh_times(rail: &RailWindow) {
     let entries = rail.get_entries();
     if let Some(model) = entries.as_any().downcast_ref::<VecModel<RailCard>>() {
         for i in 0..model.row_count() {
             if let Some(mut row) = model.row_data(i) {
-                let added = added_time::labels(row.created.parse().ok(), reminders::now()).0;
+                let added = added_time::relative(row.created.parse().ok(), reminders::now());
                 if row.added != added {
                     row.added = added.into();
                     model.set_row_data(i, row);
@@ -436,6 +523,137 @@ fn refresh_times(rail: &RailWindow) {
             }
         }
     }
+}
+
+struct WriteFailureDiagnostic {
+    ui: PocketWindow,
+    pet: PetWindow,
+    rail: RailWindow,
+    settings: Rc<RefCell<tray::Preferences>>,
+    dir: PathBuf,
+    expected_order: Vec<String>,
+    expected_focus: String,
+}
+
+fn recreated_restore_check(dir: &Path, entries: &[RailCard]) -> bool {
+    let Ok(persisted) = tray::Preferences::load(dir) else {
+        return false;
+    };
+    let Some(expected_focus) = persisted.rail_focus.clone() else {
+        return false;
+    };
+    let mut incoming = entries.to_vec();
+    incoming.reverse();
+    let source_order = incoming
+        .iter()
+        .map(|entry| entry.key.to_string())
+        .collect::<Vec<_>>();
+    let result = (|| -> Result<bool> {
+        let ui = PocketWindow::new()?;
+        let pet = PetWindow::new()?;
+        pet.set_rail_notes(ModelRc::new(VecModel::from(incoming)));
+        let settings = Rc::new(RefCell::new(persisted.clone()));
+        let rail = install(&ui, &pet, settings, dir.to_path_buf())?;
+        let rendered = rail
+            .get_entries()
+            .iter()
+            .map(|entry| entry.key.to_string())
+            .collect::<Vec<_>>();
+        let current = rail
+            .get_entries()
+            .row_data(rail.get_current() as usize)
+            .map(|entry| entry.key.to_string());
+        let restored = source_order != rendered
+            && rendered == persisted.rail_order
+            && current.as_deref() == Some(expected_focus.as_str());
+        let _ = rail.hide();
+        let _ = pet.hide();
+        let _ = ui.hide();
+        Ok(restored)
+    })();
+    result.unwrap_or(false)
+}
+
+fn start_write_failure_diagnostic(
+    out: &Path,
+    entries: &[RailCard],
+) -> Option<WriteFailureDiagnostic> {
+    let dir = out.join("side-rail-write-failure");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir).ok()?;
+    let expected_focus = entries.first()?.key.to_string();
+    let initial_order = entries
+        .iter()
+        .map(|entry| entry.key.to_string())
+        .collect::<Vec<_>>();
+    let preferences = tray::Preferences {
+        rail_order: initial_order,
+        rail_focus: Some(expected_focus.clone()),
+        ..tray::Preferences::default()
+    };
+    preferences.save(&dir).ok()?;
+    let settings = Rc::new(RefCell::new(tray::Preferences::load(&dir).ok()?));
+    let ui = PocketWindow::new().ok()?;
+    let pet = PetWindow::new().ok()?;
+    pet.set_rail_notes(ModelRc::new(VecModel::from(entries.to_vec())));
+    let rail = install(&ui, &pet, settings.clone(), dir.clone()).ok()?;
+    fs::create_dir(dir.join("preferences.tmp")).ok()?;
+
+    let mut changed = entries.to_vec();
+    let mut added = changed.first()?.clone();
+    added.id = i32::MAX;
+    added.key = "rail-diagnostic-retry".into();
+    added.body = "diagnostic".into();
+    let added_key = added.key.to_string();
+    changed.push(added);
+    pet.set_rail_notes(ModelRc::new(VecModel::from(changed)));
+    pet.invoke_rail_updated();
+
+    let expected_order = reconcile(
+        &settings.borrow().rail_order,
+        &entries
+            .iter()
+            .map(|entry| entry.key.to_string())
+            .chain(std::iter::once(added_key))
+            .collect::<Vec<_>>(),
+        Some(&expected_focus),
+    )
+    .0;
+    Some(WriteFailureDiagnostic {
+        ui,
+        pet,
+        rail,
+        settings,
+        dir,
+        expected_order,
+        expected_focus,
+    })
+}
+
+fn finish_write_failure_diagnostic(check: WriteFailureDiagnostic) -> bool {
+    let visible_error = check.ui.get_revealed()
+        && check.ui.get_notice().starts_with("未保存：")
+        && check
+            .rail
+            .get_entries()
+            .iter()
+            .map(|entry| entry.key.to_string())
+            .eq(check.expected_order.iter().cloned())
+        && check.settings.borrow().rail_order != check.expected_order;
+    let unblocked = fs::remove_dir(check.dir.join("preferences.tmp")).is_ok();
+    check.pet.invoke_rail_updated();
+    let persisted = tray::Preferences::load(&check.dir).ok();
+    let retried = unblocked
+        && check.settings.borrow().rail_order == check.expected_order
+        && persisted.is_some_and(|preferences| {
+            preferences.rail_order == check.expected_order
+                && preferences.rail_focus.as_deref() == Some(check.expected_focus.as_str())
+        });
+    let _ = check.rail.hide();
+    let _ = check.pet.hide();
+    let _ = check.ui.hide();
+    let _ = fs::remove_dir_all(check.dir);
+    visible_error && retried
 }
 
 fn check(ui: &PocketWindow, rail: &RailWindow) {
@@ -448,78 +666,116 @@ fn check(ui: &PocketWindow, rail: &RailWindow) {
             return;
         };
         let out = diagnostics::preview_dir();
-        rail.set_current(0);
-        rail.window()
-            .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
-                position: slint::LogicalPosition::new(100., 145.),
-                delta_x: 0.,
-                delta_y: -120.,
-            });
-        let scroll_ok = rail.get_current() == 1;
+        let entries = rail.get_entries().iter().collect::<Vec<_>>();
+        let recreated_ok = recreated_restore_check(&out, &entries);
+        let write_failure = start_write_failure_diagnostic(&out, &entries);
         let view = rail.as_weak();
         let weak = ui.as_weak();
-        Timer::single_shot(Duration::from_millis(220), move || {
+        Timer::single_shot(Duration::from_millis(20), move || {
             let (Some(ui), Some(rail)) = (weak.upgrade(), view.upgrade()) else {
                 return;
             };
-            let _ = snapshot_window(rail.window(), &out.join("side-rail.png"));
-            let Some(row) = rail.get_entries().row_data(rail.get_current() as usize) else {
-                return;
-            };
-            let id = row.id;
-            update_shape(&rail);
-            let region_ok = check_shape(&rail);
+            let write_failure_ok = write_failure
+                .map(finish_write_failure_diagnostic)
+                .unwrap_or(false);
+            rail.set_current(0);
             rail.window()
-                .dispatch_event(slint::platform::WindowEvent::PointerMoved {
-                    position: slint::LogicalPosition::new(235., 155.),
+                .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                    position: slint::LogicalPosition::new(100., 145.),
+                    delta_x: 0.,
+                    delta_y: -120.,
                 });
-            rail.window()
-                .dispatch_event(slint::platform::WindowEvent::PointerPressed {
-                    position: slint::LogicalPosition::new(235., 155.),
-                    button: slint::platform::PointerEventButton::Left,
-                });
-            rail.window()
-                .dispatch_event(slint::platform::WindowEvent::PointerReleased {
-                    position: slint::LogicalPosition::new(235., 155.),
-                    button: slint::platform::PointerEventButton::Left,
-                });
-            let pixels_ok =
-                rail.get_busy_id() == id && rail.get_layers().row_count() == snap::LAYERS;
-            let view = rail.as_weak();
-            let path = out.clone();
-            Timer::single_shot(Duration::from_millis(500), move || {
-                if let Some(rail) = view.upgrade() {
-                    let _ = snapshot_window(rail.window(), &path.join("side-rail-dust.png"));
-                }
-            });
+            let scroll_ok = rail.get_current() == 1;
             let view = rail.as_weak();
             let weak = ui.as_weak();
-            Timer::single_shot(Duration::from_millis(1600), move || {
+            Timer::single_shot(Duration::from_millis(220), move || {
                 let (Some(ui), Some(rail)) = (weak.upgrade(), view.upgrade()) else {
                     return;
                 };
-                let removed = !rail.get_entries().iter().any(|n| n.id == id)
-                    && rail.get_busy_id() < 0
-                    && rail.get_layers().row_count() == 0;
-                rail.invoke_undo();
-                let restored = rail.get_entries().iter().any(|n| n.id == id);
-                let draft = ui.get_draft();
-                rail.invoke_detail(id);
-                let detail_ok =
-                    ui.get_revealed() && ui.get_expanded_id() == id && ui.get_draft() == draft;
-                let result = if region_ok
-                    && scroll_ok
-                    && pixels_ok
-                    && removed
-                    && restored
-                    && detail_ok
-                {
-                    "PASS: native gap exclusion, wheel navigation, pixel dissolve, advance, buffer release, undo and detail preserve draft".into()
-                } else {
-                    format!("FAIL: region={region_ok} scroll={scroll_ok} pixels={pixels_ok} removed={removed} restored={restored} detail={detail_ok}")
+                let _ = snapshot_window(rail.window(), &out.join("side-rail.png"));
+                let Some(row) = rail.get_entries().row_data(rail.get_current() as usize) else {
+                    return;
                 };
-                let _ = fs::write(out.join("side-rail-check.txt"), result);
-                let _ = slint::quit_event_loop();
+                let id = row.id;
+                let key = row.key.to_string();
+                let persisted = tray::Preferences::load(&out).ok();
+                let entry_keys = rail
+                    .get_entries()
+                    .iter()
+                    .map(|entry| entry.key.to_string())
+                    .collect::<Vec<_>>();
+                let restart = persisted
+                    .as_ref()
+                    .map(|prefs| restore_preferences(prefs, &entry_keys));
+                let durable_ok = !key.is_empty()
+                    && persisted.as_ref().is_some_and(|prefs| {
+                        prefs.rail_focus.as_deref() == Some(key.as_str())
+                            && prefs.rail_order == entry_keys
+                    })
+                    && restart.as_ref().is_some_and(|(restored, selected)| {
+                        restored == &entry_keys
+                            && restored.get(*selected).is_some_and(|id| id == &key)
+                    });
+                update_shape(&rail);
+                let region_ok = check_shape(&rail);
+                rail.window()
+                    .dispatch_event(slint::platform::WindowEvent::PointerMoved {
+                        position: slint::LogicalPosition::new(235., 155.),
+                    });
+                rail.window()
+                    .dispatch_event(slint::platform::WindowEvent::PointerPressed {
+                        position: slint::LogicalPosition::new(235., 155.),
+                        button: slint::platform::PointerEventButton::Left,
+                    });
+                rail.window()
+                    .dispatch_event(slint::platform::WindowEvent::PointerReleased {
+                        position: slint::LogicalPosition::new(235., 155.),
+                        button: slint::platform::PointerEventButton::Left,
+                    });
+                let pixels_ok =
+                    rail.get_busy_id() == id && rail.get_layers().row_count() == snap::LAYERS;
+                let view = rail.as_weak();
+                let path = out.clone();
+                Timer::single_shot(Duration::from_millis(500), move || {
+                    if let Some(rail) = view.upgrade() {
+                        let _ = snapshot_window(rail.window(), &path.join("side-rail-dust.png"));
+                    }
+                });
+                let view = rail.as_weak();
+                let weak = ui.as_weak();
+                Timer::single_shot(Duration::from_millis(1600), move || {
+                    let (Some(ui), Some(rail)) = (weak.upgrade(), view.upgrade()) else {
+                        return;
+                    };
+                    let removed = !rail.get_entries().iter().any(|n| n.id == id)
+                        && rail.get_busy_id() < 0
+                        && rail.get_layers().row_count() == 0;
+                    rail.invoke_undo();
+                    let restored = rail
+                        .get_entries()
+                        .iter()
+                        .any(|n| n.id == id && n.key == key.as_str());
+                    let draft = ui.get_draft();
+                    rail.invoke_detail(id);
+                    let detail_ok =
+                        ui.get_revealed() && ui.get_expanded_id() == id && ui.get_draft() == draft;
+                    let result = if region_ok
+                        && recreated_ok
+                        && write_failure_ok
+                        && scroll_ok
+                        && pixels_ok
+                        && removed
+                        && restored
+                        && durable_ok
+                        && detail_ok
+                    {
+                        "PASS: recreated UI restored durable order/focus before wheel input; rail write failure revealed, preserved retry state, and retried; native gap exclusion, wheel navigation, pixel dissolve, advance, buffer release, undo and detail preserve draft".into()
+                    } else {
+                        format!("FAIL: recreated={recreated_ok} write_failure={write_failure_ok} durable={durable_ok} region={region_ok} scroll={scroll_ok} pixels={pixels_ok} removed={removed} restored={restored} detail={detail_ok}")
+                    };
+                    let _ = fs::write(out.join("side-rail-check.txt"), result);
+                    let _ = slint::quit_event_loop();
+                });
             });
         });
     });
@@ -779,7 +1035,7 @@ impl Preview {
 
 fn check_hover(ui: &PocketWindow, rail: &RailWindow, pet: &PetWindow) {
     hide(ui);
-    post_pet_pointer(&pet, false);
+    post_pet_pointer(pet, false);
     rail.invoke_preview_hover(false);
     let passed = Rc::new(Cell::new(true));
     // Run the same callbacks as pointer entry/exit, with real Slint timers.
@@ -1127,5 +1383,138 @@ fn check_quick(ui: &PocketWindow, rail: &RailWindow, pet: &PetWindow) {
                 check(&ui, &rail);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn insert_without_displacing_focus_and_advance_on_completion() {
+        assert_eq!(
+            reconcile(
+                &["1", "2", "3"].map(String::from),
+                &["1", "2", "3", "4", "5"].map(String::from),
+                Some("2"),
+            ),
+            (["1", "2", "4", "5", "3"].map(String::from).to_vec(), 1)
+        );
+        assert_eq!(
+            reconcile(
+                &["1", "2", "4", "5", "3"].map(String::from),
+                &["1", "4", "5", "3"].map(String::from),
+                Some("2"),
+            ),
+            (["1", "4", "5", "3"].map(String::from).to_vec(), 1)
+        );
+        assert_eq!(
+            reconcile(&["1"].map(String::from), &[], Some("1")),
+            (vec![], 0)
+        );
+        assert_eq!(
+            reconcile(&[], &["7"].map(String::from), None),
+            (["7"].map(String::from).to_vec(), 0)
+        );
+        assert_eq!(
+            reconcile(
+                &["2", "2", "missing"].map(String::from),
+                &["2", "3", "3"].map(String::from),
+                Some("missing"),
+            ),
+            (["2", "3"].map(String::from).to_vec(), 1)
+        );
+    }
+
+    fn temp_preferences_dir(label: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "pocket-rail-{label}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    #[test]
+    fn preference_failure_is_retryable_and_noop_navigation_does_not_rotate_backup() {
+        let dir = temp_preferences_dir("retry");
+        fs::create_dir_all(&dir).unwrap();
+        let mut committed = tray::Preferences::default();
+        let order = ["1".into(), "2".into()];
+        assert!(save_rail_preferences(&mut committed, &dir, &order, Some("1".into())).unwrap());
+        assert!(!save_rail_preferences(&mut committed, &dir, &order, Some("1".into())).unwrap());
+        assert!(!dir.join("preferences.backup.json").exists());
+
+        let valid_primary = fs::read(dir.join("preferences.json")).unwrap();
+        let updated_order = ["1".into(), "3".into(), "2".into()];
+        fs::create_dir(dir.join("preferences.tmp")).unwrap();
+        assert!(
+            save_rail_preferences(&mut committed, &dir, &updated_order, Some("1".into())).is_err()
+        );
+        assert_eq!(committed.rail_order, order);
+        assert_eq!(committed.rail_focus.as_deref(), Some("1"));
+        assert_eq!(
+            fs::read(dir.join("preferences.json")).unwrap(),
+            valid_primary
+        );
+        assert!(serde_json::from_slice::<tray::Preferences>(&valid_primary).is_ok());
+
+        fs::remove_dir(dir.join("preferences.tmp")).unwrap();
+        assert!(
+            save_rail_preferences(&mut committed, &dir, &updated_order, Some("3".into())).unwrap()
+        );
+        let restored = tray::Preferences::load(&dir).unwrap();
+        assert_eq!(restored.rail_order, updated_order);
+        assert_eq!(restored.rail_focus.as_deref(), Some("3"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ordering_and_focus_restore_after_add_delete_complete_and_undo() {
+        let dir = temp_preferences_dir("restore");
+        fs::create_dir_all(&dir).unwrap();
+        let mut committed = tray::Preferences::default();
+
+        let (mut order, _) = restore_preferences(&committed, &["1".into(), "2".into(), "3".into()]);
+        save_rail_preferences(&mut committed, &dir, &order, Some("2".into())).unwrap();
+        (order, _) = reconcile(
+            &order,
+            &["1".into(), "2".into(), "3".into(), "4".into()],
+            Some("2"),
+        );
+        assert_eq!(order, ["1", "2", "4", "3"]);
+        save_rail_preferences(&mut committed, &dir, &order, Some("2".into())).unwrap();
+
+        (order, _) = reconcile(&order, &["1".into(), "2".into(), "4".into()], Some("2"));
+        assert_eq!(order, ["1", "2", "4"]);
+        save_rail_preferences(&mut committed, &dir, &order, Some("2".into())).unwrap();
+
+        (order, _) = reconcile(
+            &order,
+            &["1".into(), "2".into(), "3".into(), "4".into()],
+            Some("2"),
+        );
+        assert_eq!(order, ["1", "2", "3", "4"]);
+        save_rail_preferences(&mut committed, &dir, &order, Some("2".into())).unwrap();
+
+        (order, _) = reconcile(&order, &["1".into(), "3".into(), "4".into()], Some("2"));
+        assert_eq!(order, ["1", "3", "4"]);
+        save_rail_preferences(&mut committed, &dir, &order, Some("3".into())).unwrap();
+
+        (order, _) = reconcile(
+            &order,
+            &["1".into(), "2".into(), "3".into(), "4".into()],
+            Some("3"),
+        );
+        assert_eq!(order, ["1", "3", "2", "4"]);
+        save_rail_preferences(&mut committed, &dir, &order, Some("3".into())).unwrap();
+
+        let loaded = tray::Preferences::load(&dir).unwrap();
+        let (restored, selected) =
+            restore_preferences(&loaded, &["1".into(), "2".into(), "3".into(), "4".into()]);
+        assert_eq!(restored, ["1", "3", "2", "4"]);
+        assert_eq!(restored[selected], "3");
+        fs::remove_dir_all(dir).unwrap();
     }
 }

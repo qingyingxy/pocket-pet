@@ -1,5 +1,25 @@
 use super::*;
 
+pub(super) fn isolated() -> bool {
+    std::env::args().any(|arg| matches!(arg.as_str(), "--snapshot" | "--benchmark"))
+}
+
+// Test input is sent directly to Slint. Ignore real keyboard/IME and pointer
+// events in the recording window, where they could enter an exported fixture.
+pub(super) fn external_input(event: &winit::event::WindowEvent) -> bool {
+    use winit::event::WindowEvent::*;
+    matches!(
+        event,
+        KeyboardInput { .. }
+            | ModifiersChanged(_)
+            | Ime(_)
+            | MouseInput { .. }
+            | MouseWheel { .. }
+            | Touch(_)
+            | Focused(_)
+    )
+}
+
 pub(super) fn argument(name: &str) -> Result<Option<String>> {
     let args: Vec<_> = std::env::args().collect();
     if let Some(at) = args.iter().position(|a| a == name) {

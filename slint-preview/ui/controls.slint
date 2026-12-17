@@ -1,0 +1,194 @@
+import { ScrollView } from "std-widgets.slint";
+
+export global Palette {
+    out property<color> ink: #342b26;
+    out property<color> secondary: #685b52;
+    out property<color> muted: #806f63;
+    out property<color> faint: #817166;
+    out property<color> stroke: #eae3db;
+    out property<color> paper: #fffefa;
+    out property<color> accent: #b94c21;
+    out property<color> tint: #ffede0;
+    out property<color> sage: #567a60;
+    out property<color> danger: #b0362c;
+}
+
+// Named system glyphs from the Windows 10+ icon font.
+export global Symbols {
+    out property<string> search: "\u{e721}";
+    out property<string> more: "\u{e712}";
+    out property<string> close: "\u{e711}";
+    out property<string> clock: "\u{e823}";
+    out property<string> pin: "\u{e718}";
+    out property<string> check: "\u{e73e}";
+    out property<string> edit: "\u{e70f}";
+    out property<string> attach: "\u{e723}";
+    out property<string> copy: "\u{e8c8}";
+    out property<string> up: "\u{e70e}";
+    out property<string> down: "\u{e70d}";
+    out property<string> undo: "\u{e7a7}";
+    out property<string> trash: "\u{e74d}";
+    out property<string> paste: "\u{e77f}";
+    out property<string> power: "\u{e7e8}";
+    out property<string> keyboard: "\u{e765}";
+}
+
+export component Glyph inherits Text {
+    font-family: "Segoe MDL2 Assets";
+    font-size: 15px;
+    vertical-alignment: center;
+    horizontal-alignment: center;
+    color: Palette.secondary;
+    accessible-role: none;
+}
+
+export component Action inherits Rectangle {
+    in property<string> label;
+    in property<string> icon;
+    in property<string> description: label;
+    in property<bool> primary: false;
+    in property<bool> quiet: false;
+    in property<bool> accent: false;
+    in property<bool> danger: false;
+    in property<bool> enabled: true;
+    in property<bool> active: false;
+    out property<bool> hovered: hit.has-hover;
+    in property<int> weight: root.primary ? 600 : 400;
+    in property<length> size: 13px;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.description;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    height: 32px;
+    border-radius: 9px;
+    private property<color> fg: root.primary ? #ffffff : root.danger ? Palette.danger : root.accent ? Palette.accent : Palette.secondary;
+    background: root.primary
+        ? (!root.enabled ? #c4b6aa : hit.pressed ? #a03e19 : hit.has-hover ? #b8471b : #be4f1e)
+        : root.active ? Palette.tint : hit.pressed ? #ebdfd3 : hit.has-hover && root.enabled ? #f4eae0 : root.quiet ? transparent : #f4efe9;
+    animate background { duration: root.enabled ? 90ms : 0ms; }
+    HorizontalLayout {
+        alignment: center;
+        spacing: 6px;
+        if root.icon != "" : Glyph { text: root.icon; color: root.fg; font-size: root.label == "" ? 15px : 14px; }
+        if root.label != "" : Text {
+            text: root.label; color: root.fg; font-size: root.size; font-weight: root.weight;
+            vertical-alignment: center; horizontal-alignment: center;
+        }
+    }
+    hit := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component MenuItemButton inherits Rectangle {
+    in property<string> label;
+    in property<string> icon;
+    in property<string> shortcut;
+    in property<bool> danger;
+    in property<bool> selected;
+    callback clicked();
+    height: 34px;
+    border-radius: 7px;
+    background: hit.has-hover ? (root.danger ? #ffede9 : #f7efe6) : root.selected ? #fff2e7 : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        padding-left: 10px; padding-right: 10px; spacing: 9px;
+        Glyph { width: 16px; font-size: 14px; text: root.icon; color: root.danger ? Palette.danger : root.selected ? Palette.accent : Palette.secondary; }
+        Text { text: root.label; font-size: 13px; color: root.danger ? Palette.danger : Palette.ink; vertical-alignment: center; }
+        Rectangle { horizontal-stretch: 1; }
+        Text { text: root.shortcut; color: Palette.muted; font-size: 11px; vertical-alignment: center; }
+    }
+    hit := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// The current list doubles as its switcher. Other counts only appear on demand.
+export component ListTitle inherits Rectangle {
+    in property<string> label;
+    in property<int> amount;
+    in property<bool> open;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.label + " " + root.amount + "，切换列表";
+    accessible-action-default => { root.clicked(); }
+    height: 36px; width: contents.preferred-width;
+    border-radius: 9px;
+    background: hit.has-hover || root.open ? #f5efe7 : transparent;
+    contents := HorizontalLayout {
+        alignment: start; spacing: 6px; padding-left: 4px; padding-right: 8px;
+        Image { source: @image-url("cat.svg"); image-fit: contain; width: 32px; height: 32px; }
+        Text { text: root.label; font-size: 16px; font-weight: 600; color: Palette.ink; vertical-alignment: center; }
+        if root.amount > 0 : Text { text: root.amount; font-size: 13px; color: Palette.muted; vertical-alignment: center; }
+        Glyph { width: 14px; font-size: 11px; text: root.open ? Symbols.up : Symbols.down; color: Palette.muted; }
+    }
+    hit := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component TimeField inherits VerticalLayout {
+    in property<string> label;
+    in-out property<string> value <=> field.text;
+    callback submitted();
+    callback cancelled();
+    public function activate() {
+        field.focus();
+        field.select-all();
+    }
+    spacing: 6px;
+    Text { text: root.label; color: Palette.muted; font-size: 11px; height: 18px; }
+    Rectangle {
+        background: #fcf8f2; border-width: 1px; border-color: field.has-focus ? #df9665 : Palette.stroke;
+        border-radius: 9px; height: 40px;
+        field := TextInput {
+            x: 10px; width: parent.width - 20px; height: 24px;
+            single-line: true; font-size: 15px; color: Palette.ink;
+            selection-background-color: #ffd9be; selection-foreground-color: Palette.ink;
+            key-pressed(event) => {
+                if self.preedit-text != "" { return reject; }
+                if event.text == Key.Escape { root.cancelled(); return accept; }
+                if event.text == Key.Return { root.submitted(); return accept; }
+                return reject;
+            }
+        }
+    }
+}
+
+// Both editors scroll with the caret and leave IME composition to TextInput.
+export component Editor inherits Rectangle {
+    in-out property<string> value <=> input.text;
+    in property<string> placeholder;
+    in property<length> size: 15px;
+    out property<bool> focused: input.has-focus;
+    callback changed-text(string);
+    callback shortcut(KeyEvent) -> EventResult;
+    public function activate() { input.focus(); }
+    scroll := ScrollView {
+        viewport-height: max(self.visible-height, input.preferred-height);
+        viewport-width: self.visible-width;
+        horizontal-scrollbar-policy: always-off;
+        input := TextInput {
+            color: Palette.ink; font-size: root.size; wrap: word-wrap; single-line: false;
+            selection-background-color: #ffd9be; selection-foreground-color: Palette.ink;
+            page-height: scroll.visible-height;
+            edited => { root.changed-text(self.text); }
+            key-pressed(event) => {
+                if self.preedit-text != "" { return reject; }
+                return root.shortcut(event);
+            }
+            cursor-position-changed(pos) => {
+                if pos.y + scroll.viewport-y < 0px {
+                    scroll.viewport-y = min(0px, -pos.y);
+                } else if pos.y + scroll.viewport-y + 22px > scroll.visible-height {
+                    scroll.viewport-y = min(0px, max(scroll.visible-height - self.height, scroll.visible-height - pos.y - 22px));
+                }
+            }
+        }
+    }
+    if root.value == "" && input.preedit-text == "" : Text {
+        x: 0; y: 0; height: 22px; text: root.placeholder; color: Palette.faint;
+        font-size: root.size; vertical-alignment: center; accessible-role: none;
+    }
+}

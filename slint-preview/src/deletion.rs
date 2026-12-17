@@ -157,10 +157,7 @@ impl Store {
 }
 
 fn reset_views(ui: &PocketWindow, pet: &PetWindow) {
-    ui.set_record_menu(-1);
-    ui.set_expanded_id(-1);
-    ui.set_editing_id(-1);
-    ui.set_reminder_id(-1);
+    panel::reset_detail(ui);
     ui.set_completion_request(-1);
     ui.set_fresh_id(-1);
     ui.invoke_close_image();
@@ -204,6 +201,9 @@ pub fn install(ui: &PocketWindow, pet: &PetWindow, store: Rc<RefCell<Store>>) {
             return;
         };
         let mut s = state.borrow_mut();
+        if !panel::commit_editor(&ui, &mut s) {
+            return;
+        }
         if let Err(e) = s.delete_note(id as usize) {
             report(&ui, e);
             return;
@@ -222,6 +222,9 @@ pub fn install(ui: &PocketWindow, pet: &PetWindow, store: Rc<RefCell<Store>>) {
             return;
         };
         let mut s = store.borrow_mut();
+        if !panel::commit_editor(&ui, &mut s) {
+            return;
+        }
         match s.undo_deletion() {
             Ok(()) => {
                 reset_views(&ui, &pet);
@@ -260,7 +263,7 @@ pub fn check(ui: &PocketWindow, pet: &PetWindow, state: Rc<RefCell<Store>>) {
                     let mut s = state.borrow_mut();
                     s.data.notes[1].done = true;
                     s.flush().unwrap();
-                    ui.set_show_done(true);
+                    ui.set_section(Section::Completed);
                     sync(&ui, &pet, &mut s);
                     drop(s);
                     ui.invoke_edit(1);
@@ -384,6 +387,7 @@ mod tests {
         let mut s = store();
         s.selected = Some(1);
         s.buffer = s.data.notes[1].clone();
+        let deleted_id = s.buffer.id;
         s.buffer.text = "edited completed".into();
         s.finishing
             .insert(2, (s.data.notes[2].clone(), false, Instant::now()));
@@ -393,6 +397,7 @@ mod tests {
         assert!(s.finishing.is_empty());
         s.undo_deletion().unwrap();
         assert_eq!(s.data.notes[1].text, "edited completed");
+        assert_eq!(s.data.notes[1].id, deleted_id);
         fs::remove_dir_all(s.dir).unwrap();
     }
     fn store() -> Store {
@@ -420,6 +425,7 @@ mod tests {
     #[test]
     fn batch_delete_undo_restores_order_flags_and_keeps_new_capture() {
         let mut s = store();
+        let original_ids = s.data.notes.iter().map(|n| n.id).collect::<Vec<_>>();
         s.delete_note(1).unwrap();
         s.delete_note(2).unwrap();
         s.capture_note(Note {
@@ -437,6 +443,10 @@ mod tests {
             vec!["note0", "note1", "note2", "note3", "new"]
         );
         assert!(s.data.notes[1].done);
+        assert_eq!(
+            &s.data.notes[..4].iter().map(|n| n.id).collect::<Vec<_>>(),
+            &original_ids
+        );
         assert_eq!(s.data.notes[1].remind_at, Some(123));
         assert_eq!(s.buffer.text, "keep draft");
         assert_eq!(Store::load(s.dir.clone()).unwrap().data.notes.len(), 5);

@@ -1,22 +1,21 @@
 import { ScrollView } from "std-widgets.slint";
+import { Action, Editor, Glyph, MenuItemButton, Palette, Symbols, ListTitle, TimeField } from "controls.slint";
 
+export struct AttachmentItem { label: string, is-image: bool, index: int }
+export enum Section { pending, reminders, completed }
 export struct DustLayer { picture:image, delay:float, drift-x:float, drift-y:float, swirl:float }
-export struct CardData { id:int, added-relative:string, added-exact:string, multiline:bool, snap-ready:bool, snap-running:bool, snap-layers:[DustLayer], snap-backdrop:image, snap-x:float, snap-y:float, snap-width:float, snap-height:float, frozen-height:float, dissolving:bool, collapsing:bool, body:string, preview:image, preview-key:string, has-image:bool, image-count:int, file-count:int, done:bool, due:bool, reminder:string }
-
-component Action inherits Rectangle {
-    in property<string> label;
-    in property<bool> primary:false;
-    in property<bool> quiet:false;
-    callback clicked();
-    height:38px;
-    border-radius:12px;
-    background: root.primary ? (hit.pressed ? #ae5734 : hit.has-hover ? #c66c44 : #d77d53) : (hit.has-hover ? #eee7df : root.quiet ? transparent : #f3eee8);
-    animate background { duration:100ms; }
-    Text { text:root.label; color:root.primary ? #ffffff : #7a685b; font-size:13px; horizontal-alignment:center; vertical-alignment:center; }
-    hit:=TouchArea { mouse-cursor:pointer; clicked=>{root.clicked();} }
+export struct CardData {
+    id: int, multiline: bool,
+    snap-ready: bool, snap-running: bool, snap-layers: [DustLayer],
+    snap-backdrop: image, snap-x: float, snap-y: float, snap-width: float,
+    snap-height: float, frozen-height: float, dissolving: bool, collapsing: bool,
+    body: string, preview: image, preview-key: string, has-image: bool,
+    image-count: int, file-count: int, file-name: string,
+    done: bool, due: bool, reminder: string,
 }
 
-export struct RailCard {id:int, body:string, added:string, created:string, completing:bool}
+// `id` targets immediate callbacks; `key` persists ordering and focus.
+export struct RailCard {id:int, key:string, body:string, added:string, created:string, completing:bool}
 export component RailWindow inherits Window {
     title:"口袋 · 速览";
     in property<bool> topmost:true;
@@ -42,25 +41,33 @@ export component RailWindow inherits Window {
     changed can-undo=>{root.shape-changed();}
     changed empty-message=>{root.shape-changed();}
     changed menu-open=>{root.shape-changed();}
-    for entry[index] in root.entries : bubble:=Rectangle {
-        x:index==root.current?16px:24px;y:119px + (index - root.current)*82px;
-        width:index==root.current?240px:224px;height:76px;
-        visible:index>=root.current - 1 && index<=root.current + 1;
-        opacity:index==root.current?1:0.48;
+    // Keep a small sliding window, even with thousands of pending notes.
+    for slot in min(5, root.entries.length) : bubble := Rectangle {
+        private property<int> index: max(0, min(root.entries.length - 5, root.current - 2)) + slot;
+        private property<RailCard> entry: root.entries[self.index];
+        x:bubble.index==root.current?16px:24px;y:119px + (bubble.index - root.current)*82px;
+        width:bubble.index==root.current?240px:224px;height:76px;
+        visible:bubble.index>=root.current - 1 && bubble.index<=root.current + 1;
+        opacity:bubble.index==root.current?1:0.76;
         animate y{duration:180ms;easing:ease-out;}animate x{duration:180ms;}animate opacity{duration:180ms;}
         private property<bool> hovered:body-hit.has-hover || finish.has-hover || menu-hit.has-hover;
-        Rectangle{width:parent.width;height:parent.height;border-radius:14px;background:#faf8f4;border-width:index==root.current?1px:0px;border-color:#e8dacc;opacity:root.busy-id==entry.id?0:1;
-            Text{x:12px;y:10px;width:parent.width - 50px;height:38px;text:entry.body;wrap:word-wrap;overflow:elide;font-size:13px;color:#514033;}
-            Text{x:12px;y:54px;text:entry.added;font-size:10px;color:#aa9685;}
+        Rectangle{width:parent.width;height:parent.height;border-radius:14px;background:bubble.index==root.current?#fffdf9:#f9f5ef;border-width:1px;border-color:bubble.index==root.current?#edb78e:#e7ded4;opacity:root.busy-id==bubble.entry.id?0:1;
+            if bubble.index == root.current : Rectangle { x:0; y:18px; width:3px; height:40px; border-radius:1.5px; background:#db713c; }
+            Text{x:14px;y:9px;width:parent.width - 52px;height:40px;text:bubble.entry.body;wrap:word-wrap;overflow:elide;font-size:13px;color:Palette.ink;}
+            Text{x:14px;y:52px;text:bubble.entry.added;font-size:11px;color:Palette.muted;}
+            if bubble.index == root.current && !bubble.hovered : Text {
+                x:parent.width - 90px; width:76px; y:52px; text:(bubble.index + 1) + " / " + root.entries.length;
+                font-size:11px; color:Palette.muted; horizontal-alignment:right;
+            }
             body-hit:=TouchArea{width:parent.width;height:parent.height;mouse-cursor:pointer;
                 scroll-event(event)=>{if root.busy-id<0 && event.delta-y!=0px {root.step(event.delta-y<0px?1:-1);}return accept;}
-                clicked=>{if root.busy-id<0 {if index==root.current {root.detail(entry.id);} else {root.step(index - root.current);}}}
+                clicked=>{if root.busy-id<0 {if bubble.index==root.current {root.detail(bubble.entry.id);} else {root.step(bubble.index - root.current);}}}
             }
-            Rectangle{x:206px;y:23px;width:26px;height:26px;visible:index==root.current && bubble.hovered;border-radius:13px;border-width:1px;border-color:#cfb6a0;background:finish.has-hover?#f0dfce:#fffdf9;
+            Rectangle{x:206px;y:23px;width:26px;height:26px;visible:bubble.index==root.current && bubble.hovered;border-radius:13px;border-width:1px;border-color:#cfb6a0;background:finish.has-hover?#f0dfce:#fffdf9;
                 Image{x:6px;y:6px;width:14px;height:14px;source:@image-url("check.svg");image-fit:contain;}
-                finish:=TouchArea{mouse-cursor:pointer;clicked=>{if root.busy-id<0 && !entry.completing {root.complete(entry.id);}}}
+                finish:=TouchArea{mouse-cursor:pointer;clicked=>{if root.busy-id<0 && !bubble.entry.completing {root.complete(bubble.entry.id);}}}
             }
-            Rectangle{x:180px;y:51px;width:22px;height:20px;visible:index==root.current && bubble.hovered;
+            Rectangle{x:180px;y:51px;width:22px;height:20px;visible:bubble.index==root.current && bubble.hovered;
                 Text{width:parent.width;height:parent.height;text:"···";color:#9b806b;horizontal-alignment:center;vertical-alignment:center;}
                 menu-hit:=TouchArea{mouse-cursor:pointer;clicked=>{root.menu-open=!root.menu-open;}}
             }
@@ -149,12 +156,12 @@ export component PetWindow inherits Window {
         clicked=>{if !root.was-dragged {root.open-record();}}
     }
     Rectangle {x:105px;y:6px;width:root.count-width*1px;height:24px;
-        visible:root.count>0;border-radius:12px;background:#fffaf5;border-width:1px;border-color:#e8dacc;
-        Text {text:root.count>99?"99+":root.count;color:#796354;font-size:12px;font-weight:600;horizontal-alignment:center;vertical-alignment:center;}
+        visible:root.count>0;border-radius:12px;background:#fff5eb;border-width:1px;border-color:#dfab86;
+        Text {text:root.count>99?"99+":root.count;color:#884523;font-size:12px;font-weight:600;horizontal-alignment:center;vertical-alignment:center;}
         count-hit:=TouchArea {mouse-cursor:pointer;clicked=>{root.open-record();}}
     }
     Rectangle {visible:root.status-visible;x:3px;y:104px;width:154px;height:30px;border-radius:15px;background:root.can-undo||root.due-count>0?#f7e6d7:#fffaf5;border-width:1px;border-color:#e8dacc;        animate background {duration:120ms;}
-        Text {text:root.drop-hover?"松手，放进口袋":root.drop-busy?"正在收下…":root.toast!=""?root.toast:root.nudge-text!=""?root.nudge-text:root.due-count>0?"有 " + root.due-count + " 条提醒 · 查看":"已收下";color:#796354;font-size:12px;horizontal-alignment:center;vertical-alignment:center;}
+        Text {x:5px;width:parent.width - 10px;overflow:elide;text:root.drop-hover?"松手，放进口袋":root.drop-busy?"正在收下…":root.toast!=""?root.toast:root.nudge-text!=""?root.nudge-text:root.due-count>0?"有 " + root.due-count + " 条提醒 · 查看":"已收下";color:#796354;font-size:12px;horizontal-alignment:center;vertical-alignment:center;}
         badge-hit:=TouchArea {mouse-cursor:pointer;clicked=>{if root.drop-hover||root.drop-busy {} else if root.can-undo {root.undo();} else if root.toast-error {root.open-record();} else {root.open-tasks();}}}
     }
 }
@@ -167,8 +174,11 @@ export component PocketWindow inherits Window {
     in-out property<bool> record-menu-done:false;
     in-out property<float> record-menu-y:80;
     in property<bool> topmost:true;
-    title:"口袋 · Slint 预览";width:448px;height:root.panel-height * 1px;
-    out property<float> panel-height:570;
+    title: "口袋 · 随手记"; width: 400px; height: root.panel-height * 1px;
+    out property<float> panel-width: self.width / 1px;
+    out property<float> preferred-panel-height: 440;
+    in-out property<float> panel-height: root.preferred-panel-height;
+    in-out property<bool> lists-open: false;
     in-out property<int> expanded-id: -1;
     in-out property<int> editing-id: -1;
     in-out property<int> reminder-id: -1;
@@ -182,8 +192,8 @@ export component PocketWindow inherits Window {
     callback rail-status();
     changed completion-undo=>{root.rail-status();}
     callback notice-updated();
-    private property<string> last-notice;
-    changed notice=>{if root.notice!="" {root.last-notice=root.notice;} root.notice-updated();}
+    changed notice=>{root.notice-updated();}
+    changed notice-open=>{root.notice-updated();}
     callback preview-image(int,int);
     callback close-image();
     in property<bool> zoom-open:false;
@@ -193,232 +203,789 @@ export component PocketWindow inherits Window {
     in property<int> zoom-count;
     in-out property<string> edit-body;
     callback inline-text(int,string);
+    callback summary-saved(int,string);
     callback inline-paste(int) -> bool;
     callback inline-reminder(int,int);
 
-    callback inline-remove(int);
+    in-out property<bool> attachments-open;
+    in-out property<int> attachment-target: -1;
+    in-out property<int> confirm-attachment: -1;
+    in property<string> attachment-message;
+    in property<[AttachmentItem]> attachment-items;
+    callback manage-attachments(int);
+    callback detach(bool, int);
     callback begin-completion(int,float,float,float,float,float,float);
     in property<int> completion-request:-1;
     in property<bool> capturing:false;
     callback viewed();
     callback undo-complete();
     in property<bool> completion-undo:false;
-    in property<int> focus-token;
+
     in property<string> reminder-label;
     in property<string> later-label;
     in-out property<bool> reminder-options:false;
+    in-out property<bool> custom-open:false;
+    in-out property<int> custom-id:-1;
+    in-out property<string> custom-date;
+    in-out property<string> custom-time;
+    in-out property<string> custom-error;
+    callback custom-reminder(int);
+    callback apply-custom();
+    callback day-choice(int);
     callback choose-reminder(int); callback snooze(int); callback acknowledge(int); callback schedule-reminders(float);
     background:transparent;no-frame:true;always-on-top:root.topmost;default-font-family:"Microsoft YaHei UI";
     in property<bool> revealed:false;
-    in-out property<bool> task-view:false;
+
     in-out property<string> draft;
-    in property<bool> editing:false;
+
     in property<bool> drop-busy:false;
     in property<int> file-count;
-    callback drop-ready(); callback show-files(int);
+    callback drop-ready(); callback show-files(int,int);
     in property<bool> has-attachment:false;
     in property<image> attachment;
     in property<int> attachment-count;
     in property<int> pending-count;
     in property<[CardData]> cards;
-    in property<bool> show-done:false;
+
     in-out property<length> task-scroll-offset <=> task-scroll.viewport-y;
     in property<string> notice;
-    callback save();callback draft-edited(string);callback paste-image() -> bool;callback capture();callback remove-image();
-    callback toggle(int);callback edit(int);callback fold();callback dismiss();callback quit();callback change-view(bool);
-    Rectangle {
-        x:12px;y:root.revealed?12px:20px;width:parent.width - 24px;height:parent.height - 24px;
-        opacity:root.revealed?1:0;
-        animate opacity {duration:160ms;easing:ease-out;}
-        animate y {duration:160ms;easing:ease-out;}
-        background:#fffdf9;border-radius:24px;border-width:1px;border-color:#eadfd3;
-        drop-shadow-color:#183d2817;drop-shadow-blur:12px;drop-shadow-offset-y:4px;
-        VerticalLayout {
-            padding:18px;spacing:10px;
-            HorizontalLayout {height:30px;spacing:8px;
-                Rectangle {width:28px;height:28px;border-radius:9px;background:#f7e6d7;Text{text:"口";color:#b4774c;font-size:16px;horizontal-alignment:center;vertical-alignment:center;}}
-                Text{text:"口袋";font-size:14px;font-weight:600;color:#695447;vertical-alignment:center;}
-                Rectangle {horizontal-stretch:1;}
-                Action {width:28px;height:28px;quiet:true;label:"...";clicked=>{root.menu-open=!root.menu-open;}}
-                Action {width:28px;height:28px;quiet:true;label:"×";clicked=>{root.dismiss();}}
+    callback save();callback draft-edited(string);callback paste-image() -> bool;callback capture();
+    callback toggle(int);callback edit(int);callback dismiss();callback quit();
+
+    in property<string> detail-time;
+    in property<bool> can-save;
+    in property<int> reminder-count;
+    in-out property<Section> section: pending;
+    in-out property<bool> searching;
+    in-out property<string> search-text;
+    in-out property<int> result-index: 0;
+    in-out property<bool> edit-dirty;
+    out property<float> list-top: task-scroll.absolute-position.y / 1px;
+    out property<float> list-bottom: (task-scroll.absolute-position.y + task-scroll.visible-height) / 1px;
+    in-out property<bool> shortcuts-open;
+    in-out property<bool> notice-open;
+    private property<int> edit-focus-token: 0;
+    callback search-mode(bool);
+    callback filter-results(string);
+    callback select-section(Section);
+    callback open-result();
+    out property<bool> draft-active: input.focused;
+    callback finish-edit();
+    callback revert-edit();
+    callback copy-text(int);
+    out property<bool> search-active: query.has-focus;
+    private property<bool> feedback: root.notice != "" || root.delete-undo || root.completion-undo;
+    private property<bool> footer-visible: root.feedback || root.searching || root.editing-id >= 0;
+    private property<bool> modal: root.lists-open || root.attachments-open || root.custom-open || root.menu-open || root.record-menu >= 0 || root.reminder-options || root.shortcuts-open || root.notice-open;
+    public function close-menus() {
+        root.menu-open = false;
+        root.lists-open = false;
+        root.record-menu = -1;
+        root.reminder-options = false;
+        root.shortcuts-open = false;
+        root.notice-open = false;
+        root.attachments-open = false;
+        root.confirm-attachment = -1;
+        if root.custom-open { root.custom-open = false; root.focus-active(); }
+    }
+    public function focus-active() {
+        if root.editing-id >= 0 {
+            root.edit-focus-token += 1;
+        } else if root.searching {
+            query.focus();
+        } else {
+            input.activate();
+        }
+    }
+    function show-options(id: int, done: bool, top: length) {
+        root.record-menu = id;
+        root.record-menu-done = done;
+        root.record-menu-y = max(12, min(root.panel-height - 196, top / 1px + 16));
+    }
+    function open-detail(id: int) {
+        if root.expanded-id != id { root.edit(id); }
+    }
+    function handle-key(event: KeyEvent) -> EventResult {
+        if event.text == Key.Escape {
+            if root.modal { root.close-menus(); }
+            else if root.editing-id >= 0 { root.finish-edit(); }
+            else if root.reminder-id >= 0 { root.reminder-id = -1; }
+            else if root.expanded-id >= 0 { root.edit(root.expanded-id); }
+            else if root.searching { root.search-mode(false); }
+            else { root.dismiss(); }
+            return accept;
+        }
+        if root.modal { return accept; }
+        if event.modifiers.control && !event.modifiers.alt {
+            if event.text == "f" || event.text == "F" {
+                root.search-mode(true);
+                query.select-all();
+                return accept;
             }
-            VerticalLayout {spacing:6px;vertical-stretch:0;
-                Rectangle {height:(root.draft!=""?68px:56px) + (root.has-attachment?60px:0px);background:#f7f3ed;border-radius:16px;border-width:1px;border-color:input.has-focus?#dbb89c:#eee5dc;
-                    animate border-color {duration:120ms;}
-                    if root.draft=="" : Text {x:14px;y:15px;text:"记点什么…";color:#baa99a;font-size:15px;}
-                    input:=TextInput {
-                        x:14px;y:12px;width:parent.width - 108px;height:root.draft!=""?40px:30px;
-                        text<=>root.draft;single-line:false;wrap:word-wrap;color:#504033;font-size:15px;
-                        in property<int> focus-trigger:root.focus-token;
-                        init=>{self.focus();}
-                        changed focus-trigger=>{self.focus();}
-                        edited=>{root.draft-edited(self.text);}
-                        key-pressed(event)=>{
-                            if self.preedit-text!="" {return reject;}
-                            if event.text==Key.Escape {root.dismiss();return accept;}
-                            if event.text==Key.Return && !event.modifiers.shift && !event.modifiers.control && !event.modifiers.alt {
-                                root.save();return accept;
+            if event.text == "n" || event.text == "N" {
+                root.select-section(Section.pending);
+                return accept;
+            }
+            if (event.text == "1" || event.text == "2" || event.text == "3") {
+                root.select-section(event.text == "1" ? Section.pending : event.text == "2" ? Section.reminders : Section.completed);
+                return accept;
+            }
+        }
+        return reject;
+    }
+
+    panel := Rectangle {
+        x: 12px; y: root.revealed ? 12px : 20px;
+        width: parent.width - 24px; height: parent.height - 24px;
+        opacity: root.revealed ? 1 : 0;
+        animate opacity { duration: 160ms; easing: ease-out; }
+        animate y { duration: 160ms; easing: ease-out; }
+        background: #fffdf9;
+        border-radius: 18px; border-width: 1px; border-color: #eadfd3;
+        drop-shadow-color: #263d2817; drop-shadow-blur: 12px; drop-shadow-offset-y: 4px;
+
+        header := HorizontalLayout {
+            x: 10px; y: 10px; width: parent.width - 20px; height: 36px; spacing: 2px;
+            visible: !root.searching;
+            ListTitle {
+                label: root.section == Section.reminders ? "提醒" : root.section == Section.completed ? "已完成" : "待办";
+                amount: root.section == Section.reminders ? root.reminder-count : root.section == Section.completed ? root.done-count : root.pending-count;
+                open: root.lists-open;
+                clicked => { root.lists-open = true; }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Action {
+                width: 32px; quiet: true; icon: Symbols.search; description: "搜索全部记录，Ctrl + F";
+                clicked => { root.search-mode(true); }
+            }
+            Action { width: 32px; quiet: true; icon: Symbols.more; description: "更多操作"; clicked => { root.menu-open = true; } }
+            Action { width: 32px; quiet: true; icon: Symbols.close; description: "收起口袋，Esc"; clicked => { root.dismiss(); } }
+        }
+
+        composer := Rectangle {
+            x: 16px; y: 54px; width: parent.width - 32px;
+            private property<bool> extra: root.has-attachment || root.has-draft-reminder;
+            height: input.height + 24px + (self.extra ? 32px : 0px) + (root.has-attachment ? 46px : 0px);
+            visible: !root.searching;
+            background: #faf6f0; border-radius: 12px;
+            border-width: 1px; border-color: input.focused ? #e4b08a : #ede4da;
+            animate border-color { duration: 100ms; }
+            TouchArea { mouse-cursor: text; clicked => { input.activate(); } }
+            // Measure the draft independently. Binding the whole list's geometry
+            // to TextInput metrics would reflow every row when the caret blinks.
+            draft-size := Text {
+                visible: false; accessible-role: none;
+                width: input.width; font-size: input.size; wrap: word-wrap;
+                text: root.draft + "\u{200b}";
+            }
+            input := Editor {
+                x: 12px; y: 12px;
+                width: parent.width - (composer.extra ? 24px : root.can-save ? 116px : 58px);
+                height: root.draft == "" ? 22px : min(58px, max(22px, draft-size.preferred-height));
+                value <=> root.draft; placeholder: "记下要做的事…";
+                init => { self.activate(); }
+                changed-text(text) => { root.draft-edited(text); }
+                shortcut(event) => {
+                    if root.handle-key(event) == accept { return accept; }
+                    if event.text == Key.Return && !event.modifiers.shift && !event.modifiers.alt {
+                        if root.can-save { root.save(); }
+                        return accept;
+                    }
+                    if (event.modifiers.control && (event.text == "v" || event.text == "V")) || (event.modifiers.shift && event.text == Key.Insert) {
+                        if root.paste-image() { return accept; }
+                    }
+                    return reject;
+                }
+            }
+            if root.has-attachment : Rectangle {
+                x: 8px; y: parent.height - 84px; height: 40px; width: parent.width - 16px;
+                background: #fffdf9; border-radius: 9px;
+                HorizontalLayout {
+                    padding-left: 5px; padding-right: 5px; spacing: 8px;
+                    if root.attachment-count > 0 : Image {
+                        width: 48px; height: 34px; source: root.attachment; image-fit: contain;
+                        TouchArea { mouse-cursor: pointer; clicked => { root.preview-image(-1, 0); } }
+                    }
+                    Text {
+                        text: (root.attachment-count > 0 ? root.attachment-count + " 张图片" : "") +
+                            (root.file-count > 0 ? (root.attachment-count > 0 ? " · " : "") + root.file-count + " 个文件" : "");
+                        color: Palette.secondary; font-size: 12px; vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    if root.file-count > 0 : Action { label: "文件夹"; width: 62px; quiet: true; clicked => { root.show-files(-1, 0); } }
+                    Action { width: 82px; label: "管理附件"; quiet: true; size: 12px; clicked => { root.manage-attachments(-1); } }
+                }
+            }
+            Action {
+                x: composer.extra ? 7px : parent.width - (root.can-save ? 99px : 40px);
+                y: composer.extra ? parent.height - 38px : (parent.height - self.height) / 2;
+                height: 32px; width: root.has-draft-reminder ? 160px : composer.extra ? 64px : 32px;
+                label: root.has-draft-reminder ? root.reminder-label : composer.extra ? "提醒" : "";
+                description: root.has-draft-reminder ? root.reminder-label : "设置提醒";
+                icon: Symbols.clock; quiet: true; size: 12px; accent: root.has-draft-reminder; active: root.has-draft-reminder;
+                clicked => { root.reminder-options = true; }
+            }
+            if root.can-save : Action {
+                x: parent.width - 64px; y: composer.extra ? parent.height - 38px : (parent.height - self.height) / 2;
+                width: 56px; height: 32px; primary: true; label: "收下"; description: "收下，Enter";
+                clicked => { root.save(); }
+            }
+        }
+        searchbox := Rectangle {
+            x: 16px; y: 14px; width: parent.width - 86px; height: 42px;
+            visible: root.searching; background: #faf6f0;
+            border-width: 1px; border-color: query.has-focus ? #e4b08a : Palette.stroke; border-radius: 12px;
+            Glyph { x: 12px; width: 20px; height: parent.height; text: Symbols.search; color: Palette.accent; }
+            if root.search-text == "" && query.preedit-text == "" : Text {
+                x: 40px; color: Palette.faint; text: "搜索正文或文件名"; font-size: 14px; vertical-alignment: center;
+            }
+            query := TextInput {
+                x: 40px; width: parent.width - 82px; height: 26px;
+                text <=> root.search-text; font-size: 14px; color: Palette.ink; single-line: true;
+                selection-background-color: #ffd9be; selection-foreground-color: Palette.ink;
+                edited => { root.filter-results(self.text); }
+                key-pressed(event) => {
+                    if self.preedit-text != "" { return reject; }
+                    if root.handle-key(event) == accept { return accept; }
+                    if event.text == Key.DownArrow || event.text == Key.UpArrow {
+                        if root.cards.length > 0 {
+                            if root.expanded-id >= 0 { root.edit(root.expanded-id); }
+                            if root.expanded-id < 0 {
+                                root.result-index = max(0, min(root.cards.length - 1, root.result-index + (event.text == Key.DownArrow ? 1 : -1)));
                             }
-                            if (event.modifiers.control && (event.text=="v" || event.text=="V")) || (event.modifiers.shift && event.text==Key.Insert) {
-                                if root.paste-image() {return accept;}
-                            }
-                            return reject;
                         }
+                        return accept;
                     }
-                    Action{x:parent.width - 88px;y:root.draft!=""?30px:14px;width:76px;height:28px;primary:true;label:"收下";clicked=>{root.save();}}
-                    if root.has-attachment : Rectangle {x:14px;y:root.draft!=""?68px:56px;width:parent.width - 28px;height:52px;border-radius:12px;background:#fffdf9;
-                        Image {x:8px;y:8px;width:64px;height:36px;source:root.attachment;image-fit:contain; TouchArea{mouse-cursor:pointer;clicked=>{root.preview-image(-1,0);}}}
-                        Text {x:root.attachment-count>0?94px:14px;y:17px;width:parent.width - (root.attachment-count>0?230px:150px);overflow:elide;text:root.file-count>0?root.file-count + " 个文件" + (root.attachment-count>0?" · " + root.attachment-count + " 张图片":""):root.attachment-count + " 张图片";font-size:12px;color:#9c8371;}
-                        if root.file-count>0 : Action{x:parent.width - 126px;y:11px;width:72px;height:30px;quiet:true;label:"查看文件";clicked=>{root.show-files(-1);}}
-                        Action{x:parent.width - 48px;y:11px;width:32px;height:30px;quiet:true;label:"×";clicked=>{root.remove-image();}}
-                    }
-                }
-                if root.has-draft-reminder : HorizontalLayout {height:24px;
-                    Text{text:root.reminder-label;font-size:11px;color:#a18772;vertical-alignment:center;}
-                    Action{label:"取消提醒";quiet:true;width:68px;height:24px;clicked=>{root.choose-reminder(0);}}
+                    if event.text == Key.Return { root.open-result(); return accept; }
+                    return reject;
                 }
             }
-            VerticalLayout {spacing:8px;vertical-stretch:1;
-                HorizontalLayout {height:26px;
-                    Text{text:"待办";color:#695447;font-size:14px;font-weight:700;}
-                    Rectangle{horizontal-stretch:1;}
-                    Text{text:root.pending-count + " 件待处理";font-size:12px;color:#ad8b73;vertical-alignment:center;}
-                }
-                task-scroll:=ScrollView {vertical-stretch:1;vertical-scrollbar-policy:root.capturing?ScrollBarPolicy.always-off:ScrollBarPolicy.as-needed;horizontal-scrollbar-policy:root.capturing?ScrollBarPolicy.always-off:ScrollBarPolicy.as-needed;
-                    VerticalLayout {spacing:10px;
-                        for card in root.cards : card-shell:=Rectangle {
-                            private property<length> base-height:card.dissolving && card.frozen-height>0 ? card.frozen-height*1px : root.expanded-id==card.id?(210px+(card.has-image||card.file-count>0?54px:0px)+(root.reminder-id==card.id?34px:0px)):card.due?128px:card.has-image?112px:card.reminder!=""||card.file-count>0?80px:card.multiline?80px:72px;
-                            private property<float> arrival:root.fresh-id==card.id && !root.fresh-settled?0:1;
-                            opacity:root.expanded-id==card.id?1:self.arrival;animate arrival{duration:180ms;easing:ease-out;}
-                            private property<float> dust:card.snap-running?1:0;
-                            in property<int> requested:root.completion-request;
-                            function begin() {
-                                root.begin-completion(card.id,self.absolute-position.x/1px,self.absolute-position.y/1px,self.width/1px,self.height/1px,task-scroll.absolute-position.y/1px,(task-scroll.absolute-position.y+task-scroll.height)/1px);
+            if root.search-text != "" : Action {
+                x: parent.width - 36px; width: 30px; quiet: true;
+                icon: Symbols.close; description: "清除搜索";
+                clicked => { root.filter-results(""); query.focus(); }
+            }
+        }
+        if root.searching : Action {
+            x: parent.width - 64px; y: 19px; label: "取消"; description: "退出搜索";
+            quiet: true; accent: true; width: 52px; clicked => { root.search-mode(false); }
+        }
+
+        task-scroll := ScrollView {
+            x: 14px; y: root.searching ? searchbox.y + searchbox.height + 8px : composer.y + composer.height + 8px;
+            width: parent.width - 22px;
+            height: panel.height - self.y - (root.footer-visible ? 46px : 14px);
+            horizontal-scrollbar-policy: always-off;
+            vertical-scrollbar-policy: root.capturing ? ScrollBarPolicy.always-off : ScrollBarPolicy.as-needed;
+            viewport-width: self.visible-width;
+            VerticalLayout {
+                spacing: 2px; padding-right: 6px; alignment: start;
+                for card[row] in root.cards : card-shell := Rectangle {
+                    private property<bool> expanded: root.expanded-id == card.id;
+                    private property<bool> highlighted: root.searching && root.expanded-id < 0 && root.result-index == row && !card.dissolving;
+                    private property<bool> editing: root.editing-id == card.id;
+                    private property<bool> attachments: card.has-image || card.file-count > 0;
+                    private property<bool> options: root.reminder-id == card.id && !card.done;
+                    private property<bool> metadata: card.reminder != "" || self.attachments;
+                    private property<length> text-height: card.multiline ? 42px : 22px;
+                    private property<length> collapsed-height: self.text-height + 25px + (self.metadata ? 20px : 0px) + (card.due ? 36px : 0px);
+                    private property<length> base-height: card.dissolving && card.frozen-height > 0
+                        ? card.frozen-height * 1px
+                        : self.expanded ? (card.done ? 154px : 190px) + (self.attachments ? 50px : 0px) + (self.options ? 38px : 0px)
+                        : self.collapsed-height;
+                    private property<float> arrival: root.fresh-id == card.id && !root.fresh-settled ? 0 : 1;
+                    private property<float> dust: card.snap-running ? 1 : 0;
+                    in property<int> requested: root.completion-request;
+                    function begin() {
+                        root.begin-completion(card.id, self.absolute-position.x / 1px, self.absolute-position.y / 1px,
+                            self.width / 1px, self.height / 1px, task-scroll.absolute-position.y / 1px,
+                            (task-scroll.absolute-position.y + task-scroll.height) / 1px);
+                    }
+                    function show-detail() {
+                        if (!self.expanded && !self.highlighted) || card.dissolving { return; }
+                        root.task-scroll-offset = min(0px, max(-self.y,
+                            min(root.task-scroll-offset, task-scroll.visible-height - self.y - self.base-height)));
+                    }
+                    changed requested => { if self.requested == card.id { self.begin(); } }
+                    changed expanded => { self.show-detail(); }
+                    changed highlighted => { self.show-detail(); }
+                    changed base-height => { self.show-detail(); }
+                    opacity: self.expanded ? 1 : self.arrival;
+                    animate arrival { duration: 180ms; easing: ease-out; }
+                    animate dust { duration: 1100ms; easing: linear; }
+                    height: card.collapsing ? 0px : self.base-height;
+                    animate height { duration: card.collapsing ? 200ms : 0ms; easing: ease-in-out; }
+                    // Keep only onscreen cards and a short overscan fully instantiated.
+                    if self.expanded || (self.y + root.task-scroll-offset + self.height > -100px &&
+                            self.y + root.task-scroll-offset < task-scroll.height + 100px) : Rectangle {
+                        x: 0px; y: 0px; width: parent.width; height: parent.height; clip: true;
+                        opacity: card.snap-ready ? 0 : 1;
+                        face := Rectangle {
+                            x: 0px; y: 0px; width: card-shell.width; height: card-shell.base-height;
+                            border-radius: 10px;
+                            background: root.fresh-id == card.id ? #ffedda : card.due ? #fff1e5
+                                : card-shell.expanded ? #fffefd : card-shell.highlighted ? #fff5eb
+                                : body-hit.has-hover || mark.has-hover || row-menu.hovered ? #f8f3ec : #fffdf9;
+                            border-width: 1px;
+                            border-color: card-shell.highlighted ? #df9665 : card-shell.expanded ? #eddbc9 : transparent;
+                            animate background { duration: 100ms; }
+                            if !card-shell.expanded && !card-shell.highlighted && !card.due && row < root.cards.length - 1 : Rectangle {
+                                x: 40px; y: parent.height - 1px; width: parent.width - 48px; height: 1px; background: #f0eae2;
                             }
-                            changed requested=>{if self.requested==card.id {self.begin();}}
-                            animate dust {duration:1100ms;easing:linear;}
-                            height:card.collapsing?0px:self.base-height;
-                            animate height {duration:200ms;easing:ease-in-out;}
-                            clip:false;
-                            Rectangle {x:0px;y:0px;width:parent.width;height:parent.height;clip:true;opacity:card.snap-ready?0:1;
-                              Rectangle {x:0px;y:0px;width:card-shell.width;height:card-shell.base-height;border-radius:16px;background:root.fresh-id==card.id?#f5e5ce:card.due?#faf2e7:card-hover.has-hover?#f4eee5:#faf8f4;border-width:card.due?1px:0px;border-color:#e8d1b5;animate background{duration:300ms;}
-                            card-hover:=TouchArea {}
-                            Rectangle{x:14px;y:18px;width:22px;height:22px;border-radius:11px;border-width:1px;border-color:card.done||card.dissolving?#b7c5a6:#d2bdab;background:card.done||card.dissolving?#e5ecdd:#fffdf9;
-                                if card.done || card.dissolving : Image{x:4px;y:4px;width:14px;height:14px;source:@image-url("check.svg");image-fit:contain;}
-                                TouchArea{enabled:!card.dissolving;mouse-cursor:pointer;clicked=>{card-shell.begin();}}
-                            }
-                            if root.expanded-id!=card.id : Text{x:48px;y:card.multiline||card.has-image||card.reminder!=""||card.file-count>0?14px:17px;width:parent.width - (card.has-image?142px:66px);height:40px;text:card.body==""?"图片备忘":card.body;font-size:14px;color:card.done?#a9998a:#514033;wrap:word-wrap;overflow:elide;}
-                            if root.expanded-id!=card.id && (card.reminder!="" || card.file-count>0) : Text{x:48px;y:card.due?64px:parent.height - 22px;width:parent.width - 166px;overflow:elide;text:card.reminder!=""?"提醒："+card.reminder:card.file-count + " 个文件";font-size:11px;color:#aa907b;}
-                            if root.expanded-id!=card.id : Text{x:parent.width - 120px;y:card.due?64px:parent.height - 22px;width:104px;height:16px;text:card.added-relative;font-size:10px;color:#aa9685;horizontal-alignment:right;}
-                            if root.expanded-id!=card.id : TouchArea{x:44px;y:0;width:parent.width - 44px;height:parent.height;mouse-cursor:pointer;clicked=>{root.edit(card.id);}}
-                            if card.has-image && root.expanded-id!=card.id : Image{x:parent.width - 88px;y:14px;width:72px;height:68px;source:card.preview;image-fit:contain;TouchArea{mouse-cursor:pointer;clicked=>{root.preview-image(card.id,0);}}}
-                            if root.expanded-id==card.id : VerticalLayout {
-                                x:48px;y:12px;width:parent.width - 62px;height:parent.height - 24px;spacing:6px;
-                                HorizontalLayout {height:24px;
-                                    Text{text:root.editing-id==card.id?"编辑内容":"记录内容";font-size:11px;color:#a18772;}
-                                    Rectangle{horizontal-stretch:1;}
-                                    if root.editing-id!=card.id : Action{label:"编辑";height:24px;width:44px;quiet:true;clicked=>{root.editing-id=card.id;}}
-                                    Action{label:"收起";height:24px;width:44px;quiet:true;clicked=>{root.edit(card.id);}}
-                                    Action{label:"···";height:24px;width:32px;quiet:true;clicked=>{root.record-menu=card.id;root.record-menu-done=card.done;root.record-menu-y=min(root.height/1px - 130,max(48,self.absolute-position.y/1px + 14));}}
+                            Rectangle {
+                                x: 0px; y: 4px; width: 38px; height: 38px;
+                                Rectangle {
+                                    width: 18px; height: 18px; border-radius: 9px; border-width: 1.3px;
+                                    border-color: card.done || card.dissolving ? #84a587 : mark.has-hover ? #c76330 : #c4b2a3;
+                                    background: card.done || card.dissolving ? #dfeddf : mark.has-hover ? Palette.tint : #fffefd;
+                                    if card.done || card.dissolving || mark.has-hover : Image {
+                                        width: 14px; height: 14px; source: @image-url("check.svg"); image-fit: contain;
+                                    }
                                 }
-                                Text{height:16px;text:card.added-exact;font-size:10px;color:#aa9685;}
-                                Rectangle {height:88px;background:#fffdf9;border-radius:8px;
-                                    if root.editing-id==card.id : TextInput {x:8px;y:8px;width:parent.width - 16px;height:72px;text<=>root.edit-body;wrap:word-wrap;single-line:false;font-size:14px;color:#514033;
-                                        init=>{self.focus();}
-                                        edited=>{root.inline-text(card.id,self.text);}
-                                        key-pressed(event)=>{
-                                            if self.preedit-text!="" {return reject;}
-                                            if event.text==Key.Escape {root.edit(card.id);return accept;}
-                                            if (event.modifiers.control && (event.text=="v" || event.text=="V")) || (event.modifiers.shift && event.text==Key.Insert) {
-                                                if root.inline-paste(card.id) {return accept;}
+                                accessible-role: button;
+                                accessible-label: card.done ? "恢复到待办" : "标为完成";
+                                accessible-action-default => { card-shell.begin(); }
+                                mark := TouchArea { enabled: !card.dissolving; mouse-cursor: pointer; clicked => { card-shell.begin(); } }
+                            }
+                            body-hit := TouchArea {
+                                x: 38px; width: parent.width - 38px; height: parent.height;
+                                enabled: !card-shell.expanded; mouse-cursor: pointer;
+                                clicked => { root.edit(card.id); }
+                            }
+                            if !card-shell.expanded : Text {
+                                x: 40px; y: 12px; width: parent.width - (card.has-image ? 132px : 76px);
+                                height: card-shell.text-height;
+                                text: card.body; wrap: word-wrap; overflow: elide;
+                                color: card.done ? Palette.muted : Palette.ink; font-size: 14px;
+                            }
+                            if !card-shell.expanded && card-shell.metadata : HorizontalLayout {
+                                x: 40px; y: card-shell.text-height + 13px;
+                                width: parent.width - (card.has-image ? 132px : 52px); height: 18px; spacing: 4px;
+                                if card.reminder != "" : Glyph { width: 13px; font-size: 11px; text: Symbols.clock; color: Palette.accent; }
+                                if card.reminder != "" : Text {
+                                    text: card.reminder; color: Palette.accent; font-size: 11px; vertical-alignment: center;
+                                }
+                                if card.reminder != "" && card-shell.attachments : Rectangle { width: 6px; }
+                                if card-shell.attachments : Glyph {
+                                    width: 13px; font-size: 11px; text: Symbols.attach; color: Palette.muted;
+                                }
+                                if card-shell.attachments : Text {
+                                    text: card.file-count + card.image-count + " 个附件"; font-size: 11px;
+                                    color: Palette.muted; vertical-alignment: center; overflow: elide;
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            if card.has-image && !card-shell.expanded : Rectangle {
+                                x: parent.width - 84px; y: 12px; width: 46px; height: 40px;
+                                background: #f3eee9; border-radius: 7px; clip: true;
+                                Image { width: parent.width; height: parent.height; source: card.preview; image-fit: contain; }
+                                TouchArea { mouse-cursor: pointer; clicked => { root.preview-image(card.id, 0); } }
+                            }
+                            row-menu := Action {
+                                x: parent.width - 34px; y: 7px; height: 32px; width: 32px;
+                                visible: !card-shell.expanded;
+                                opacity: self.hovered || body-hit.has-hover || mark.has-hover || card-shell.highlighted || root.record-menu == card.id ? 1 : 0;
+                                quiet: true; icon: Symbols.more; description: "记录操作";
+                                clicked => { root.show-options(card.id, card.done, self.absolute-position.y); }
+                            }
+                            if card.due && !card-shell.expanded : HorizontalLayout {
+                                x: 44px; y: parent.height - 39px; height: 29px; width: parent.width - 58px; spacing: 6px;
+                                Action { label: "推迟 30 分钟"; width: 108px; size: 12px; accent: true; active: true; height: 29px; clicked => { root.snooze(card.id); } }
+                                Action { label: "知道了"; width: 72px; size: 12px; quiet: true; height: 29px; clicked => { root.acknowledge(card.id); } }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            if card-shell.expanded : VerticalLayout {
+                                x: 40px; y: 7px; width: parent.width - 48px; height: parent.height - 16px; spacing: 6px;
+                                HorizontalLayout {
+                                    height: 32px; spacing: 3px;
+                                    Text {
+                                        text: card-shell.editing ? (root.edit-dirty ? "正在编辑" : "编辑记录") : root.detail-time;
+                                        font-size: 11px; color: Palette.muted; overflow: elide; vertical-alignment: center;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    if card-shell.editing && root.edit-dirty : Action {
+                                        label: "还原"; quiet: true; size: 12px; width: 42px; height: 28px; clicked => { root.revert-edit(); }
+                                    }
+                                    Action {
+                                        label: card-shell.editing ? "保存" : "编辑"; accent: true; quiet: true; width: 48px; height: 28px;
+                                        clicked => { if card-shell.editing { root.finish-edit(); } else { root.editing-id = card.id; } }
+                                    }
+                                    Action { width: 30px; quiet: true; icon: Symbols.up; description: "收起详情"; clicked => { root.edit(card.id); } }
+                                    Action { width: 30px; quiet: true; icon: Symbols.more; description: "记录操作"; clicked => { root.show-options(card.id, card.done, self.absolute-position.y); } }
+                                }
+                                Rectangle {
+                                    vertical-stretch: 1; background: card-shell.editing ? #fffbf5 : #f9f6f1;
+                                    border-radius: 9px; border-width: 1px; border-color: card-shell.editing ? #e6b18e : transparent;
+                                    if !card-shell.editing : TouchArea {
+                                        mouse-cursor: text;
+                                        clicked => { root.editing-id = card.id; }
+                                    }
+                                    if card-shell.editing : Editor {
+                                        x: 9px; y: 7px; width: parent.width - 18px; height: parent.height - 14px;
+                                        size: 14px; value <=> root.edit-body; placeholder: "输入记录内容…";
+                                        in property<int> focus-token: root.edit-focus-token;
+                                        init => { self.activate(); }
+                                        changed focus-token => { self.activate(); }
+                                        changed-text(text) => { root.inline-text(card.id, text); }
+                                        shortcut(event) => {
+                                            if root.handle-key(event) == accept { return accept; }
+                                            if event.modifiers.control && event.text == Key.Return { root.finish-edit(); return accept; }
+                                            if (event.modifiers.control && (event.text == "v" || event.text == "V")) || (event.modifiers.shift && event.text == Key.Insert) {
+                                                if root.inline-paste(card.id) { return accept; }
                                             }
                                             return reject;
                                         }
                                     }
-                                    if root.editing-id!=card.id : ScrollView{x:8px;y:8px;width:parent.width - 16px;height:72px;
-                                        Text {text:root.edit-body==""?"添加一句说明…":root.edit-body;wrap:word-wrap;color:#514033;font-size:14px;
-                                            TouchArea{mouse-cursor:text;clicked=>{root.editing-id=card.id;}}
+                                    if !card-shell.editing : body-scroll := ScrollView {
+                                        x: 9px; y: 7px; width: parent.width - 18px; height: parent.height - 14px;
+                                        viewport-width: self.visible-width; horizontal-scrollbar-policy: always-off;
+                                        Text {
+                                            x: 0; y: 0; width: body-scroll.visible-width;
+                                            min-height: body-scroll.visible-height;
+                                            vertical-alignment: top; horizontal-alignment: left;
+                                            text: root.edit-body == "" ? "添加一句说明…" : root.edit-body;
+                                            wrap: word-wrap; color: Palette.ink; font-size: 14px;
+                                            TouchArea { mouse-cursor: text; clicked => { root.editing-id = card.id; } }
                                         }
                                     }
                                 }
-                                if card.has-image || card.file-count>0 : HorizontalLayout {height:48px;spacing:6px;
-                                    if card.has-image : Image{width:64px;source:card.preview;image-fit:contain;TouchArea{mouse-cursor:pointer;clicked=>{root.preview-image(card.id,0);}}}
-                                    Text{text:card.image-count + " 张图片 · " + card.file-count + " 个文件";font-size:10px;color:#a18772;vertical-alignment:center;}
-                                    if card.file-count>0 : Action{label:"文件";width:40px;height:28px;clicked=>{root.show-files(card.id);}}
-                                    if card.has-image || card.file-count>0 : Action{label:"移除";width:40px;height:28px;clicked=>{root.inline-remove(card.id);}}
+                                if card-shell.attachments : HorizontalLayout {
+                                    height: 44px; spacing: 5px;
+                                    if card.has-image : Image {
+                                        width: 50px; height: 42px; source: card.preview; image-fit: contain;
+                                        TouchArea { mouse-cursor: pointer; clicked => { root.preview-image(card.id, 0); } }
+                                    }
+                                    Text {
+                                        text: card.file-count > 0 ? card.file-name + (card.file-count > 1 ? " 等" + card.file-count + " 个" : "") : card.image-count + " 张图片";
+                                        font-size: 11px; color: Palette.secondary; vertical-alignment: center; overflow: elide;
+                                    }
+                                    if card.file-count > 0 : Action { label: "文件夹"; width: 58px; height: 42px; quiet: true; size: 12px; clicked => { root.show-files(card.id, 0); } }
+                                    Action { label: "管理附件"; width: 70px; height: 42px; quiet: true; accent: true; size: 12px; clicked => { root.manage-attachments(card.id); } }
                                 }
-                                Action{label:card.reminder!=""?card.reminder:"设置提醒";height:28px;quiet:true;clicked=>{root.reminder-id=root.reminder-id==card.id?-1:card.id;}}
-                                if root.reminder-id==card.id : HorizontalLayout {height:28px;spacing:4px;
-                                    Action{label:"不提醒";height:28px;clicked=>{root.inline-reminder(card.id,0);}}
-                                    Action{label:"30 分钟后";height:28px;clicked=>{root.inline-reminder(card.id,1);}}
-                                    Action{label:root.later-label;height:28px;clicked=>{root.inline-reminder(card.id,2);}}
+                                if !card.done : HorizontalLayout {
+                                    height: 30px;
+                                    Action {
+                                        icon: Symbols.clock; accent: card.reminder != ""; label: card.reminder != "" ? card.reminder : "设置提醒";
+                                        height: 30px; quiet: true; size: 12px; width: card.reminder != "" ? 155px : 86px;
+                                        clicked => { root.reminder-id = card-shell.options ? -1 : card.id; }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    if card.due : Action { label: "知道了"; quiet: true; width: 70px; height: 30px; clicked => { root.acknowledge(card.id); } }
+                                }
+                                if card-shell.options : HorizontalLayout {
+                                    height: 32px; spacing: 5px;
+                                    Action { label: "30 分钟后"; size: 12px; clicked => { root.inline-reminder(card.id, 1); } }
+                                    Action { label: root.later-label; size: 12px; clicked => { root.inline-reminder(card.id, 2); } }
+                                    Action { label: "自定义"; size: 12px; clicked => { root.custom-reminder(card.id); } }
+                                    Action { label: "不提醒"; size: 12px; clicked => { root.inline-reminder(card.id, 0); } }
                                 }
                             }
-                            if card.due && root.expanded-id!=card.id : HorizontalLayout {x:48px;y:96px;width:parent.width - 64px;height:28px;spacing:8px;
-                                Action{label:"30 分钟后";height:28px;clicked=>{root.snooze(card.id);}}
-                                Action{label:"知道了";height:28px;quiet:true;clicked=>{root.acknowledge(card.id);}}
-                            }
-                        }                            }
-                            if card.snap-ready && !root.capturing : Rectangle {x:0px;y:0px;width:parent.width;height:card-shell.base-height;
-                                Image {x:card.snap-x*1px;y:card.snap-y*1px;width:card.snap-width*1px;height:card.snap-height*1px;source:card.snap-backdrop;image-fit:fill;opacity:1 - min(1,max(0,(card-shell.dust - 0.12)/0.7));}
-                                for layer in card.snap-layers : Image {
-                                    private property<float> flight:max(0,min(1,(card-shell.dust - layer.delay)/(1 - layer.delay)));
-                                    x:card.snap-x*1px + (layer.drift-x*self.flight + Math.sin(self.flight*360deg)*layer.swirl*self.flight)*1px;
-                                    y:card.snap-y*1px + (layer.drift-y*self.flight - Math.sin(self.flight*180deg)*6)*1px;
-                                    width:card.snap-width*1px;height:card.snap-height*1px;
-                                    source:layer.picture;image-fit:fill;opacity:1 - self.flight*self.flight;
-                                }
-                            }
-                            if card.dissolving : TouchArea {}
                         }
-                        if root.cards.length==0 : Rectangle{height:80px;Text{text:root.done-count>0?"都处理好了，想到什么再记下来。":"还没有待办，在上面记下第一件事。";color:#b49b87;font-size:15px;horizontal-alignment:center;vertical-alignment:center;}}
+                    }
+                    if card.snap-ready && !root.capturing : Rectangle {
+                        x: 0px; y: 0px; width: parent.width; height: card-shell.base-height;
+                        Image {
+                            x: card.snap-x * 1px; y: card.snap-y * 1px;
+                            width: card.snap-width * 1px; height: card.snap-height * 1px;
+                            source: card.snap-backdrop; image-fit: fill;
+                            opacity: 1 - min(1, max(0, (card-shell.dust - 0.12) / 0.7));
+                        }
+                        for layer in card.snap-layers : Image {
+                            private property<float> flight: max(0, min(1, (card-shell.dust - layer.delay) / (1 - layer.delay)));
+                            x: card.snap-x * 1px + (layer.drift-x * self.flight + Math.sin(self.flight * 360deg) * layer.swirl * self.flight) * 1px;
+                            y: card.snap-y * 1px + (layer.drift-y * self.flight - Math.sin(self.flight * 180deg) * 6) * 1px;
+                            width: card.snap-width * 1px; height: card.snap-height * 1px;
+                            source: layer.picture; image-fit: fill; opacity: 1 - self.flight * self.flight;
+                        }
+                    }
+                    if card.dissolving : TouchArea {}
+                }
+            }
+        }
+
+        if root.cards.length == 0 : Rectangle {
+            x: task-scroll.x; y: task-scroll.y; width: task-scroll.width - 6px; height: task-scroll.height;
+            VerticalLayout {
+                alignment: center; spacing: 7px;
+                if !root.searching : Image { source: @image-url("cat.svg"); image-fit: contain; height: min(54px, task-scroll.height * 0.35); }
+                Text {
+                    text: root.searching ? "没有匹配的记录" : root.section == Section.completed ? "还没有已完成的记录"
+                        : root.section == Section.reminders ? "暂时没有提醒" : root.done-count > 0 ? "待办都处理好了" : "口袋还是空的";
+                    horizontal-alignment: center; font-size: 14px; font-weight: 600; color: Palette.ink;
+                }
+                Text {
+                    text: root.searching ? "换个关键词，或试试附件名" : root.section == Section.completed ? "点一下待办前的圆圈即可完成"
+                        : root.section == Section.reminders ? "记录时点一下时钟，就能设置提醒"
+                        : root.done-count > 0 ? "可以去忙别的了" : "输入后按 Enter 收下，也可以拖入文件";
+                    horizontal-alignment: center; font-size: 12px; color: Palette.muted;
+                }
+            }
+        }
+        if root.footer-visible : Rectangle {
+            x: 14px; y: panel.height - 40px; width: panel.width - 28px; height: 32px;
+            border-radius: 9px; background: root.feedback ? #f7ebdd : transparent;
+            HorizontalLayout {
+                padding-left: 6px; padding-right: 6px; spacing: 4px;
+                Text {
+                    text: root.notice != "" ? root.notice : root.delete-undo ? "已删除记录" : root.completion-undo ? "已完成待办"
+                        : root.editing-id >= 0 ? "自动保存   ·   Ctrl + Enter 结束编辑"
+                        : root.cards.length == 0 ? "Esc 返回" : root.expanded-id >= 0 ? "Enter 编辑   ·   Esc 收起详情"
+                        : root.cards.length + " 条结果     ↑ ↓ 选择   ·   Enter 打开";
+                    color: root.notice != "" ? Palette.secondary : Palette.muted; vertical-alignment: center; font-size: 11px;
+                    overflow: elide; horizontal-stretch: 1;
+                    TouchArea { enabled: root.notice != ""; mouse-cursor: pointer; clicked => { root.notice-open = true; } }
+                }
+                if root.delete-undo : Action { label: "撤销删除"; width: 72px; size: 12px; weight: 600; quiet: true; accent: true; clicked => { root.undo-delete(); } }
+                if root.completion-undo : Action { label: "撤销完成"; width: 72px; size: 12px; weight: 600; quiet: true; accent: true; clicked => { root.undo-complete(); } }
+            }
+        }
+        if root.modal : Rectangle {
+            width: parent.width; height: parent.height;
+            background: root.attachments-open || root.custom-open || root.shortcuts-open || root.notice-open ? #25352922 : transparent;
+            border-radius: 18px;
+            TouchArea { clicked => { root.close-menus(); } }
+            if root.lists-open : Rectangle {
+                x: 14px; y: 48px; width: 158px; height: 120px; border-radius: 12px;
+                background: #fffefd; border-width: 1px; border-color: Palette.stroke;
+                drop-shadow-blur: 12px; drop-shadow-offset-y: 4px; drop-shadow-color: #203d2817;
+                VerticalLayout {
+                    padding: 7px; spacing: 2px;
+                    for list in [
+                        { mode: Section.pending, label: "待办", count: root.pending-count },
+                        { mode: Section.reminders, label: "提醒", count: root.reminder-count },
+                        { mode: Section.completed, label: "已完成", count: root.done-count }
+                    ] : MenuItemButton {
+                        selected: root.section == list.mode;
+                        label: list.label; icon: self.selected ? Symbols.check : ""; shortcut: list.count;
+                        clicked => { root.lists-open = false; root.select-section(list.mode); }
                     }
                 }
-                if root.done-count>0 : Action{label:(root.show-done?"收起已完成 · ":"已完成 · ") + root.done-count;height:28px;quiet:true;clicked=>{root.fold();}}
             }
-
-        }        Rectangle {x:18px;y:parent.height - 44px;width:parent.width - 36px;height:28px;border-radius:10px;background:#fff6e9;
-            opacity:root.notice!=""||root.completion-undo||root.delete-undo?1:0;animate opacity{duration:180ms;}
-            Text{x:10px;width:parent.width - (root.completion-undo||root.delete-undo?92px:20px);height:parent.height;text:root.last-notice;font-size:11px;color:#947455;overflow:elide;vertical-alignment:center;}
-            if root.delete-undo : Action{x:parent.width - 80px;width:76px;height:28px;quiet:true;label:"撤销删除";clicked=>{root.undo-delete();}}
-            if root.completion-undo && !root.delete-undo : Action{x:parent.width - 80px;width:76px;height:28px;quiet:true;label:"撤销完成";clicked=>{root.undo-complete();}}
-        }
-        if root.record-menu>=0 : Rectangle {width:parent.width;height:parent.height;background:transparent;
-            TouchArea{clicked=>{root.record-menu=-1;}}
-            Rectangle{x:parent.width - 160px;y:root.record-menu-y*1px;width:144px;height:root.record-menu-done?84px:48px;border-radius:12px;background:#fffdf9;border-width:1px;border-color:#e8dacc;
-                VerticalLayout{padding:8px;spacing:4px;
-                    if root.record-menu-done : Action{label:"恢复到待办";height:32px;quiet:true;clicked=>{root.toggle(root.record-menu);root.record-menu=-1;}}
-                    Action{label:"删除";height:32px;quiet:true;clicked=>{root.delete-record(root.record-menu);root.record-menu=-1;}}
-                }
-            }
-        }
-        if root.menu-open : Rectangle {width:parent.width;height:parent.height;background:transparent;
-            TouchArea{clicked=>{root.menu-open=false;}}
-            Rectangle{x:parent.width - 164px;y:52px;width:144px;height:88px;background:#fffdf9;border-radius:12px;border-width:1px;border-color:#eadfd3;
-                VerticalLayout{padding:8px;spacing:4px;
-                    Action{label:"收下剪贴板";height:32px;quiet:true;clicked=>{root.menu-open=false;root.capture();}}
-                    Action{label:"退出口袋";height:32px;quiet:true;clicked=>{root.quit();}}
+            if root.record-menu >= 0 : Rectangle {
+                x: parent.width - 178px; y: root.record-menu-y * 1px;
+                width: 150px; height: 156px; border-radius: 13px;
+                background: #fffefd; border-width: 1px; border-color: Palette.stroke;
+                drop-shadow-blur: 12px; drop-shadow-offset-y: 4px; drop-shadow-color: #203d2817;
+                VerticalLayout {
+                    padding: 7px; spacing: 2px;
+                    MenuItemButton {
+                        label: "编辑"; icon: Symbols.edit;
+                        clicked => { root.start-action(root.record-menu, true); }
+                    }
+                    MenuItemButton { label: "复制文字"; icon: Symbols.copy; clicked => { root.copy-text(root.record-menu); root.close-menus(); } }
+                    if root.record-menu-done : MenuItemButton {
+                        label: "恢复到待办"; icon: Symbols.undo;
+                        clicked => { root.toggle(root.record-menu); root.close-menus(); }
+                    }
+                    if !root.record-menu-done : MenuItemButton {
+                        label: "设置提醒"; icon: Symbols.clock;
+                        clicked => { root.start-action(root.record-menu, false); }
+                    }
+                    MenuItemButton { label: "删除"; icon: Symbols.trash; danger: true; clicked => { root.delete-record(root.record-menu); root.close-menus(); } }
                 }
             }
-        }
-        if root.zoom-open : Rectangle {x:0px;y:0px;width:parent.width;height:parent.height;background:#fffdf9;border-radius:24px;
-            FocusScope{width:parent.width;height:parent.height;init=>{self.focus();}key-pressed(event)=>{if event.text==Key.Escape {root.close-image();return accept;}return reject;}}
-            VerticalLayout{padding:18px;spacing:12px;
-                HorizontalLayout{height:30px;
-                    Text{text:"图片 " + (root.zoom-index + 1) + " / " + root.zoom-count;font-size:14px;color:#695447;vertical-alignment:center;}
-                    Rectangle{horizontal-stretch:1;}
-                    Action{label:"收起";width:52px;height:28px;quiet:true;clicked=>{root.close-image();}}
+            if root.menu-open : Rectangle {
+                x: parent.width - 244px; y: 48px; width: 224px; height: 156px; border-radius: 13px;
+                background: #fffefd; border-width: 1px; border-color: Palette.stroke;
+                drop-shadow-blur: 12px; drop-shadow-offset-y: 4px; drop-shadow-color: #203d2817;
+                VerticalLayout {
+                    padding: 7px; spacing: 2px;
+                    MenuItemButton { label: "收下剪贴板"; icon: Symbols.paste; shortcut: "Ctrl + Alt + V"; clicked => { root.close-menus(); root.capture(); } }
+                    MenuItemButton { label: root.topmost ? "取消置顶" : "置顶显示"; icon: Symbols.pin; clicked => { root.close-menus(); root.tray-action(3); } }
+                    MenuItemButton { label: "键盘快捷键"; icon: Symbols.keyboard; clicked => { root.menu-open = false; root.shortcuts-open = true; } }
+                    MenuItemButton { label: "退出口袋"; icon: Symbols.power; clicked => { root.close-menus(); root.quit(); } }
                 }
-                Rectangle{vertical-stretch:1;background:#f7f4ee;border-radius:12px;
-                    Image{width:parent.width;height:parent.height;source:root.zoom-image;image-fit:contain;}
-                    TouchArea{mouse-cursor:pointer;clicked=>{root.close-image();}}
+            }
+            if root.reminder-options : Rectangle {
+                x: composer.extra ? 20px : parent.width - 192px;
+                y: min(parent.height - 164px, composer.y + composer.height + 3px); width: 172px; height: 156px; border-radius: 13px;
+                background: #fffefd; border-width: 1px; border-color: Palette.stroke;
+                drop-shadow-blur: 12px; drop-shadow-offset-y: 4px; drop-shadow-color: #203d2817;
+                VerticalLayout {
+                    padding: 7px; spacing: 2px;
+                    MenuItemButton { label: "30 分钟后"; icon: Symbols.clock; clicked => { root.choose-reminder(1); } }
+                    MenuItemButton { label: root.later-label; icon: Symbols.clock; clicked => { root.choose-reminder(2); } }
+                    MenuItemButton { label: "指定日期和时间"; icon: Symbols.edit; clicked => { root.custom-reminder(-1); } }
+                    MenuItemButton { label: "不提醒"; icon: Symbols.close; clicked => { root.choose-reminder(0); } }
                 }
-                if root.zoom-count>1 : HorizontalLayout{height:30px;spacing:8px;
-                    Action{label:"上一张";height:30px;clicked=>{root.preview-image(root.zoom-note,Math.mod(root.zoom-index + root.zoom-count - 1,root.zoom-count));}}
-                    Action{label:"下一张";height:30px;clicked=>{root.preview-image(root.zoom-note,Math.mod(root.zoom-index + 1,root.zoom-count));}}
+            }
+            if root.attachments-open : Rectangle {
+                width: parent.width - 38px;
+                height: min(parent.height - 16px, 398px, 126px + 52px * root.attachment-items.length);
+                border-radius: 17px; background: #fffefd; border-width: 1px; border-color: Palette.stroke;
+                drop-shadow-blur: 14px; drop-shadow-offset-y: 4px; drop-shadow-color: #203d2817;
+                TouchArea {}
+                VerticalLayout {
+                    padding: 16px; spacing: 10px;
+                    HorizontalLayout {
+                        height: 32px;
+                        Text { text: "附件  " + root.attachment-items.length; font-size: 16px; font-weight: 700; color: Palette.ink; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                        Action { icon: Symbols.close; description: "关闭附件"; width: 32px; quiet: true; clicked => { root.close-menus(); } }
+                    }
+                    ScrollView {
+                        viewport-width: self.visible-width; horizontal-scrollbar-policy: always-off; vertical-stretch: 1;
+                        VerticalLayout {
+                            alignment: start; spacing: 4px;
+                            for file[i] in root.attachment-items : Rectangle {
+                                height: 48px; border-radius: 9px; background: #faf6f1;
+                                HorizontalLayout {
+                                    padding-left: 9px; padding-right: 5px; spacing: 4px;
+                                    Glyph { width: 19px; text: Symbols.attach; font-size: 13px; }
+                                    Text { text: file.label; font-size: 12px; color: Palette.ink; horizontal-stretch: 1; overflow: elide; wrap: word-wrap; vertical-alignment: center; }
+                                    Action {
+                                        width: 54px; height: 48px; quiet: true; size: 12px; label: file.is-image ? "预览" : "文件夹";
+                                        clicked => {
+                                            root.confirm-attachment = -1;
+                                            if file.is-image { root.preview-image(root.attachment-target, file.index); }
+                                            else { root.show-files(root.attachment-target, file.index); }
+                                        }
+                                    }
+                                    Action {
+                                        label: root.confirm-attachment == i ? "确认移除" : "移除";
+                                        quiet: true; danger: true; width: 66px; height: 48px; size: 12px;
+                                        clicked => {
+                                            if root.confirm-attachment == i { root.detach(file.is-image, file.index); }
+                                            else { root.confirm-attachment = i; }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        height: 40px; font-size: 12px; wrap: word-wrap; vertical-alignment: center;
+                        color: root.attachment-message != "" ? Palette.danger : Palette.muted;
+                        text: root.attachment-message != "" ? root.attachment-message : "移除只会解除关联，原文件不受影响。";
+                    }
+                }
+            }
+            if root.custom-open : Rectangle {
+                width: parent.width - 28px; height: 268px; border-radius: 17px;
+                background: #fffefd; border-width: 1px; border-color: Palette.stroke;
+                drop-shadow-blur: 14px; drop-shadow-offset-y: 4px; drop-shadow-color: #203d2817;
+                TouchArea {}
+                VerticalLayout {
+                    padding: 18px; spacing: 9px;
+                    HorizontalLayout {
+                        height: 32px;
+                        Text { text: "设置提醒"; font-size: 16px; font-weight: 700; color: Palette.ink; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                        Action { icon: Symbols.close; description: "取消"; width: 32px; quiet: true; clicked => { root.close-menus(); } }
+                    }
+                    HorizontalLayout {
+                        height: 32px; spacing: 6px;
+                        Action { label: "今天"; clicked => { root.day-choice(0); } }
+                        Action { label: "明天"; clicked => { root.day-choice(1); } }
+                        Action { label: "一周后"; clicked => { root.day-choice(7); } }
+                    }
+                    HorizontalLayout {
+                        height: 64px; spacing: 10px;
+                        TimeField {
+                            width: 170px; label: "日期  YYYY-MM-DD"; value <=> root.custom-date;
+                            submitted => { root.apply-custom(); }
+                            cancelled => { root.close-menus(); }
+                        }
+                        time-entry := TimeField {
+                            label: "时间  HH:MM"; value <=> root.custom-time;
+                            init => { self.activate(); }
+                            submitted => { root.apply-custom(); }
+                            cancelled => { root.close-menus(); }
+                        }
+                    }
+                    Text {
+                        text: root.custom-error != "" ? root.custom-error : root.custom-id < 0 ? "收下这条记录后开始提醒" : "使用系统本地时间";
+                        font-size: 12px; color: root.custom-error != "" ? Palette.danger : Palette.muted;
+                        height: 28px; vertical-alignment: center;
+                    }
+                    HorizontalLayout {
+                        height: 32px; spacing: 6px;
+                        Rectangle { horizontal-stretch: 1; }
+                        Action { label: "取消"; quiet: true; width: 68px; clicked => { root.close-menus(); } }
+                        Action { label: "确认提醒"; primary: true; width: 94px; clicked => { root.apply-custom(); } }
+                    }
+                }
+            }
+            if root.shortcuts-open || root.notice-open : Rectangle {
+                width: parent.width - 32px; height: root.notice-open ? 190px : min(354px, parent.height - 20px); border-radius: 16px;
+                background: #fffefd; border-width: 1px; border-color: Palette.stroke;
+                drop-shadow-blur: 14px; drop-shadow-offset-y: 4px; drop-shadow-color: #203d2817;
+                TouchArea {}
+                VerticalLayout {
+                    padding: 18px; spacing: 8px;
+                    HorizontalLayout {
+                        height: 32px;
+                        Text { text: root.notice-open ? "操作提示" : "键盘快捷键"; font-size: 16px; font-weight: 700; color: Palette.ink; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                        Action { icon: Symbols.close; description: "关闭"; width: 32px; quiet: true; clicked => { root.close-menus(); } }
+                    }
+                    if root.notice-open : ScrollView {
+                        viewport-width: self.visible-width;
+                        Text { text: root.notice; wrap: word-wrap; color: Palette.secondary; font-size: 14px; }
+                    }
+                    if root.shortcuts-open : VerticalLayout {
+                        for binding in [
+                            { action: "全局打开输入框", keys: "Ctrl + Alt + N" },
+                            { action: "全局收下剪贴板", keys: "Ctrl + Alt + V" },
+                            { action: "搜索全部记录", keys: "Ctrl + F" },
+                            { action: "选择 / 打开搜索结果", keys: "↑ ↓ / Enter" },
+                            { action: "返回新增", keys: "Ctrl + N" },
+                            { action: "待办 / 提醒 / 已完成", keys: "Ctrl + 1 / 2 / 3" },
+                            { action: "收下 / 换行", keys: "Enter / Shift + Enter" },
+                            { action: "保存并结束编辑", keys: "Ctrl + Enter" },
+                            { action: "返回上一级", keys: "Esc" }
+                        ] : HorizontalLayout {
+                            Text { text: binding.action; font-size: 13px; color: Palette.secondary; vertical-alignment: center; }
+                            Rectangle { horizontal-stretch: 1; }
+                            Text { text: binding.keys; font-size: 12px; color: Palette.accent; font-weight: 600; vertical-alignment: center; }
+                        }
+                    }
                 }
             }
         }
-
+        if root.zoom-open : Rectangle {
+            x: 0px; y: 0px; width: parent.width; height: parent.height;
+            background: Palette.paper; border-radius: 18px;
+            FocusScope {
+                width: parent.width; height: parent.height;
+                init => { self.focus(); }
+                key-pressed(event) => {
+                    if event.text == Key.Escape { root.close-image(); return accept; }
+                    if root.zoom-count > 1 && (event.text == Key.LeftArrow || event.text == Key.RightArrow) {
+                        root.move-image(event.text == Key.LeftArrow ? -1 : 1); return accept;
+                    }
+                    return reject;
+                }
+            }
+            VerticalLayout {
+                padding: 18px; spacing: 12px;
+                HorizontalLayout {
+                    height: 32px;
+                    Text { text: "图片  " + (root.zoom-index + 1) + " / " + root.zoom-count; font-size: 14px; color: Palette.ink; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Action { label: "返回"; width: 56px; quiet: true; clicked => { root.close-image(); } }
+                }
+                Rectangle {
+                    vertical-stretch: 1; background: #f5f1eb; border-radius: 12px;
+                    Image { width: parent.width; height: parent.height; source: root.zoom-image; image-fit: contain; }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.close-image(); } }
+                }
+                if root.zoom-count > 1 : HorizontalLayout {
+                    height: 32px; spacing: 8px;
+                    Action { label: "上一张"; clicked => { root.move-image(-1); } }
+                    Action { label: "下一张"; clicked => { root.move-image(1); } }
+                }
+            }
+        }
+    }
+    function start-action(id: int, edit: bool) {
+        root.close-menus();
+        root.open-detail(id);
+        if root.expanded-id == id {
+            if edit { root.editing-id = id; } else { root.reminder-id = id; }
+        }
+    }
+    function move-image(by: int) {
+        root.preview-image(root.zoom-note, Math.mod(root.zoom-index + root.zoom-count + by, root.zoom-count));
     }
 }

@@ -28,6 +28,22 @@ pub fn later_today(now: DateTime<Local>) -> Option<u64> {
     };
     u64::try_from(target.timestamp()).ok()
 }
+/// Reject invalid, skipped and ambiguous local times rather than silently shifting a reminder.
+pub(super) fn custom_time(date: &str, time: &str, now: u64) -> Result<u64, &'static str> {
+    let date = chrono::NaiveDate::parse_from_str(date.trim(), "%Y-%m-%d")
+        .map_err(|_| "请填写有效日期，例如 2027-01-08")?;
+    let time = chrono::NaiveTime::parse_from_str(&time.trim().replace('：', ":"), "%H:%M")
+        .map_err(|_| "请输入 24 小时制时间，例如 14:30")?;
+    let local = Local
+        .from_local_datetime(&date.and_time(time))
+        .single()
+        .ok_or("本地时间不存在或重复，请换一个时间")?;
+    u64::try_from(local.timestamp())
+        .ok()
+        .filter(|&v| v > now)
+        .ok_or("请选择当前时间之后的时间")
+}
+
 pub fn label(at: Option<u64>, now: u64) -> String {
     let Some(at) = at else {
         return "不提醒".into();
@@ -41,11 +57,43 @@ pub fn label(at: Option<u64>, now: u64) -> String {
     else {
         return "提醒时间无效".into();
     };
-    format!("{} 提醒", time.with_timezone(&Local).format("%m/%d %H:%M"))
+    let local = time.with_timezone(&Local);
+    let today =
+        DateTime::from_timestamp(now as i64, 0).map(|t| t.with_timezone(&Local).date_naive());
+    let pattern = match today.map(|date| (local.date_naive() - date).num_days()) {
+        Some(0) => "今天 %H:%M",
+        Some(1) => "明天 %H:%M",
+        Some(2..=365) => "%m/%d %H:%M",
+        _ => "%Y/%m/%d %H:%M",
+    };
+    format!("{} 提醒", local.format(pattern))
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exact_local_time_rejects_past_and_malformed_entries() {
+        let now = Local
+            .with_ymd_and_hms(2026, 12, 31, 22, 30, 0)
+            .unwrap()
+            .timestamp() as u64;
+        let expected = Local
+            .with_ymd_and_hms(2027, 1, 1, 9, 15, 0)
+            .unwrap()
+            .timestamp() as u64;
+        assert_eq!(custom_time(" 2027-01-01 ", "09：15", now), Ok(expected));
+        assert_eq!(label(Some(expected), now), "明天 09:15 提醒");
+        assert_eq!(label(Some(now + 60), now), "今天 22:31 提醒");
+        for (date, time) in [
+            ("2026-12-31", "22:30"),
+            ("2026-02-29", "08:00"),
+            ("2027-01-01", "24:00"),
+            ("2027-01-01", "12:75"),
+            ("", "09:00"),
+        ] {
+            assert!(custom_time(date, time, now).is_err());
+        }
+    }
     #[test]
     fn due_and_scheduler_boundaries() {
         assert!(!is_due(None, false, 100));

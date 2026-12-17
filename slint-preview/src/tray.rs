@@ -80,6 +80,12 @@ pub struct Preferences {
     pub topmost: bool,
     pub show_done: bool,
     pub rail_left: bool,
+    #[serde(default)]
+    pub rail_order: Vec<String>,
+    #[serde(default)]
+    pub rail_focus: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pet_position: Option<[i32; 2]>,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -87,6 +93,9 @@ impl Default for Preferences {
             topmost: true,
             show_done: false,
             rail_left: true,
+            rail_order: Vec::new(),
+            rail_focus: None,
+            pet_position: None,
         }
     }
 }
@@ -161,7 +170,12 @@ impl Tray {
         let (send, recv) = mpsc::sync_channel(1);
         let worker = thread::spawn(move || unsafe {
             let instance = GetModuleHandleW(ptr::null());
-            let name = wide(CLASS);
+            // A second normal launch must never wake the test tray.
+            let name = wide(if cfg!(test) || crate::diagnostics::isolated() {
+                "PocketPetSlint.Tray.Preview.v1"
+            } else {
+                CLASS
+            });
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(window_proc),
                 hInstance: instance,
@@ -219,8 +233,8 @@ impl Tray {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-            let mut data = notification(hwnd, icon);
-            Shell_NotifyIconW(NIM_DELETE, &mut data);
+            let data = notification(hwnd, icon);
+            Shell_NotifyIconW(NIM_DELETE, &data);
             DestroyIcon(icon);
             UnregisterClassW(name.as_ptr(), instance);
         });
@@ -337,7 +351,7 @@ unsafe fn show_menu(hwnd: HWND, context: &Context) {
         })
         .as_ptr(),
     );
-    AppendMenuW(menu, MF_STRING, 2, wide("记一条").as_ptr());
+    AppendMenuW(menu, MF_STRING, 2, wide("记一条\tCtrl+Alt+N").as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
     AppendMenuW(
         menu,
@@ -480,10 +494,10 @@ unsafe fn cat_icon() -> HICON {
     for y in 0..32usize {
         for x in 0..32usize {
             let (dx, dy) = (x as i32 - 16, y as i32 - 18);
-            let ears = (5..=13).contains(&x) && y >= 4 && y <= 15 && x <= y + 4
-                || (19..=27).contains(&x) && y >= 4 && y <= 15 && 31 - x <= y + 4;
+            let ears = (5..=13).contains(&x) && (4..=15).contains(&y) && x <= y + 4
+                || (19..=27).contains(&x) && (4..=15).contains(&y) && 31 - x <= y + 4;
             if dx * dx * 9 + dy * dy * 13 <= 1300 || ears {
-                let eye = y >= 16 && y <= 18 && (x == 11 || x == 21);
+                let eye = (16..=18).contains(&y) && (x == 11 || x == 21);
                 let nose = (15..=17).contains(&x) && y == 21;
                 let c = if eye || nose {
                     [55, 75, 112, 255]
@@ -523,18 +537,27 @@ mod tests {
             topmost: false,
             show_done: true,
             rail_left: false,
+            rail_order: vec!["7".into(), "3".into()],
+            rail_focus: Some("3".into()),
+            pet_position: Some([-220, 450]),
         }
         .save(&dir)
         .unwrap();
         let restored = Preferences::load(&dir).unwrap();
         assert!(!restored.topmost);
         assert!(restored.show_done);
+        assert_eq!(restored.pet_position, Some([-220, 450]));
         assert!(!restored.rail_left);
+        assert_eq!(restored.rail_order, ["7", "3"]);
+        assert_eq!(restored.rail_focus.as_deref(), Some("3"));
         fs::write(dir.join("preferences.json"), br#"{"topmost":true}"#).unwrap();
         let legacy = Preferences::load(&dir).unwrap();
         assert!(legacy.topmost);
         assert!(!legacy.show_done);
+        assert_eq!(legacy.pet_position, None);
         assert!(legacy.rail_left);
+        assert!(legacy.rail_order.is_empty());
+        assert!(legacy.rail_focus.is_none());
         assert_eq!(fs::read(dir.join("state.json")).unwrap(), b"keep notes");
         fs::remove_dir_all(dir).unwrap();
     }

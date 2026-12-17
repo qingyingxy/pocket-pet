@@ -55,11 +55,13 @@ pub(super) fn run() -> Result<()> {
     let now = reminders::now();
     store.data.notes = (0..records)
         .map(|i| Note {
+            id: i as u64 + 1,
             text: format!("模拟记录 {i:04}：稍后查看接口反馈与测试结果。"),
             created_at: Some(now.saturating_sub((records - i) as u64 * 60)),
             ..Note::default()
         })
         .collect();
+    store.data.next_note_id = records as u64 + 1;
     for i in 0..images {
         let name = format!("synthetic-{i}.png");
         image::RgbaImage::from_pixel(640, 480, image::Rgba([180, (i % 256) as u8, 80, 255]))
@@ -75,9 +77,20 @@ pub(super) fn run() -> Result<()> {
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
-        .with_winit_window_attributes_hook(|a| a.with_drag_and_drop(false).with_skip_taskbar(true))
+        .with_winit_window_attributes_hook(|a| {
+            a.with_drag_and_drop(false)
+                .with_skip_taskbar(true)
+                .with_active(false)
+        })
         .select()?;
     let ui = PocketWindow::new()?;
+    ui.window().on_winit_window_event(|_, event| {
+        if diagnostics::external_input(event) {
+            EventResult::PreventDefault
+        } else {
+            EventResult::Propagate
+        }
+    });
     let pet = PetWindow::new()?;
     pet_shape::install(&pet)?;
     ui.set_topmost(false);
@@ -144,14 +157,15 @@ pub(super) fn run() -> Result<()> {
                                 let capture_thumbnail_decodes = state.borrow().thumbnail_decodes
                                     - initial_thumbnail_decodes
                                     - reopen_thumbnail_decodes;
-                                let incoming: Vec<_> = (0..records as i32).collect();
-                                let old: Vec<_> = incoming.iter().rev().copied().collect();
+                                let incoming: Vec<_> =
+                                    (1..=records as u64).map(|id| id.to_string()).collect();
+                                let old: Vec<_> = incoming.iter().rev().cloned().collect();
                                 let start = Instant::now();
                                 for _ in 0..200 {
                                     std::hint::black_box(rail::reconcile(
                                         &old,
                                         &incoming,
-                                        old.first().copied(),
+                                        old.first().map(String::as_str),
                                     ));
                                 }
                                 let reconcile_us =

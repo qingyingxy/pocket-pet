@@ -5,7 +5,7 @@ use slint::{ComponentHandle, Image, ModelRc, PhysicalPosition, Timer, TimerMode,
 use std::os::windows::ffi::OsStrExt;
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
     rc::Rc,
@@ -14,6 +14,7 @@ use std::{
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
 slint::include_modules!();
 mod added_time;
+mod attachment_panel;
 mod attachments;
 mod attention;
 mod benchmark;
@@ -23,7 +24,12 @@ mod diagnostics;
 mod drop_import;
 mod drop_target;
 mod hotkey;
+mod list;
+mod panel;
+mod panel_check;
 mod pet_shape;
+mod placement;
+use placement::{place, place_at_startup, restore_pet_position};
 mod rail;
 mod reminders;
 mod snap;
@@ -51,19 +57,22 @@ fn sync_with_previews(
     previews: &HashMap<String, Image>,
 ) {
     let now = reminders::now();
+    panel::refresh_clock(ui);
     ui.set_reminder_label(reminders::label(store.buffer.remind_at, now).into());
-    ui.set_later_label(
-        if chrono::Local::now().time() < chrono::NaiveTime::from_hms_opt(21, 0, 0).unwrap() {
-            "今天晚点"
-        } else {
-            "明早 9 点"
-        }
-        .into(),
+    if ui.get_draft().as_str() != store.buffer.text {
+        ui.set_draft(store.buffer.text.clone().into());
+    }
+    ui.set_can_save(store.buffer.has_content());
+    ui.set_reminder_count(
+        store
+            .data
+            .notes
+            .iter()
+            .filter(|n| !n.done && n.remind_at.is_some())
+            .count() as i32,
     );
-    ui.set_draft(store.buffer.text.clone().into());
     ui.set_has_draft_reminder(store.buffer.remind_at.is_some());
     ui.set_done_count(store.data.notes.iter().filter(|n| n.done).count() as i32);
-    ui.set_editing(store.selected.is_some());
     ui.set_has_attachment(!store.buffer.images.is_empty() || !store.buffer.files.is_empty());
     ui.set_file_count(store.buffer.files.len() as i32);
     ui.set_attachment_count(store.buffer.images.len() as i32);
@@ -88,7 +97,11 @@ fn sync_with_previews(
             .filter(|n| reminders::is_due(n.remind_at, n.done, now))
             .count() as i32,
     );
-    if pet.get_due_count() > old_due && !ui.get_revealed() && !pet.get_drop_busy() {
+    if pet.get_due_count() > old_due
+        && !ui.get_revealed()
+        && !pet.get_drop_busy()
+        && !pet.get_desktop_hidden()
+    {
         let label = store
             .data
             .notes
@@ -104,99 +117,10 @@ fn sync_with_previews(
             .unwrap_or_default();
         nudge(pet, format!("提醒：{label}"));
     }
-    let mut cards = vec![];
-    for i in (0..store.data.notes.len()).rev() {
-        let n = store
-            .finishing
-            .get(&i)
-            .map(|(n, _, _)| n)
-            .unwrap_or(&store.data.notes[i])
-            .clone();
-        if n.done && !ui.get_show_done() {
-            continue;
-        }
-        let preview = n
-            .images
-            .first()
-            .map(|name| {
-                previews
-                    .get(name)
-                    .cloned()
-                    .unwrap_or_else(|| store.thumbnail(name))
-            })
-            .unwrap_or_default();
-        cards.push(CardData {
-            id: i as i32,
-            added_relative: added_time::labels(n.created_at, now).0.into(),
-            added_exact: added_time::labels(n.created_at, now).1.into(),
-            multiline: n.text.contains('\n') || n.text.chars().count() > 21,
-            snap_ready: store.snaps.contains_key(&i),
-            snap_running: store.snaps.get(&i).is_some_and(|s| s.running),
-            snap_layers: store
-                .snaps
-                .get(&i)
-                .map(|s| s.layers.clone())
-                .unwrap_or_default(),
-            snap_backdrop: store
-                .snaps
-                .get(&i)
-                .map(|s| s.backdrop.clone())
-                .unwrap_or_default(),
-            snap_x: store.snaps.get(&i).map_or(0., |s| s.x),
-            snap_y: store.snaps.get(&i).map_or(0., |s| s.y),
-            snap_width: store.snaps.get(&i).map_or(0., |s| s.width),
-            snap_height: store.snaps.get(&i).map_or(0., |s| s.height),
-            frozen_height: store.snap_rects.get(&i).map_or(0., |r| r[3]),
-            dissolving: store.finishing.contains_key(&i),
-            collapsing: store
-                .finishing
-                .get(&i)
-                .is_some_and(|(_, collapse, _)| *collapse),
-            body: if n.text.is_empty() && !n.files.is_empty() {
-                n.files
-                    .iter()
-                    .map(|f| f.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join("、")
-                    .into()
-            } else {
-                n.text.into()
-            },
-            preview,
-            preview_key: n.images.first().cloned().unwrap_or_default().into(),
-            has_image: !n.images.is_empty(),
-            image_count: n.images.len() as i32,
-            file_count: n.files.len() as i32,
-            done: n.done,
-            due: reminders::is_due(n.remind_at, n.done, now),
-            reminder: if n.done || n.remind_at.is_none() {
-                "".into()
-            } else {
-                reminders::label(n.remind_at, now).into()
-            },
-        });
-    }
-    cards.sort_by_key(|n| (n.done, !n.due));
-    use slint::Model;
-    let current = ui.get_cards();
-    if let Some(model) = current.as_any().downcast_ref::<VecModel<CardData>>() {
-        for (row, card) in cards.iter().enumerate() {
-            if !model.row_data(row).is_some_and(|old| old.id == card.id) {
-                if let Some(old_row) = (row..model.row_count())
-                    .find(|&r| model.row_data(r).is_some_and(|old| old.id == card.id))
-                {
-                    model.remove(old_row);
-                }
-                model.insert(row, card.clone());
-            } else {
-                model.set_row_data(row, card.clone());
-            }
-        }
-        while model.row_count() > cards.len() {
-            model.remove(model.row_count() - 1);
-        }
-    } else {
-        ui.set_cards(ModelRc::new(VecModel::from(cards)));
+    refresh_cards(ui, store, previews, now);
+    if pet.get_can_undo() && store.undo.is_none() {
+        pet.set_can_undo(false);
+        pet.set_toast("".into());
     }
     ui.set_delete_undo(store.deletion_count() > 0);
     ui.set_completion_undo(store.completion.as_ref().is_some_and(|u| {
@@ -212,21 +136,23 @@ fn sync_with_previews(
         now,
     );
     ui.invoke_schedule_reminders(next.map(|d| d.as_secs_f32()).unwrap_or(-1.0));
+    sync_rail(pet, store, now, ui.get_completion_undo());
+}
+
+fn sync_rail(pet: &PetWindow, store: &Store, now: u64, can_undo: bool) {
+    // RailCard.id remains the transient callback index; key survives structural changes.
     let rail_notes = store
         .data
         .notes
         .iter()
         .enumerate()
-        .filter_map(|(id, n)| {
-            let original = store.finishing.get(&id).map(|(n, _, _)| n).unwrap_or(n);
+        .filter_map(|(id, _)| {
+            let original = store.visible_note(id);
             (!original.done).then(|| RailCard {
                 id: id as i32,
-                body: if original.text.is_empty() {
-                    "图片 / 文件备忘".into()
-                } else {
-                    original.text.clone().into()
-                },
-                added: added_time::labels(original.created_at, now).0.into(),
+                key: original.id.to_string().into(),
+                body: original.summary().into(),
+                added: added_time::relative(original.created_at, now).into(),
                 created: original
                     .created_at
                     .map(|t| t.to_string())
@@ -237,67 +163,126 @@ fn sync_with_previews(
         })
         .collect::<Vec<_>>();
     pet.set_rail_notes(ModelRc::new(VecModel::from(rail_notes)));
-    pet.set_rail_undo(ui.get_completion_undo());
+    pet.set_rail_undo(can_undo);
     pet.invoke_rail_updated();
 }
-fn startup_position(work: RECT, width: i32, height: i32, scale: f32) -> PhysicalPosition {
-    let margin = (32.0 * scale).round() as i32;
-    // Leave room for the wider bubble to remain centred above the pet.
-    let bubble_overhang = (((448.0 * scale).round() as i32 - width) / 2).max(0);
-    PhysicalPosition::new(
-        (work.right - width - margin - bubble_overhang).max(work.left),
-        (work.bottom - height - margin).max(work.top),
-    )
-}
-
-fn place_at_startup(pet: &PetWindow) {
-    let p = pet.window().position();
-    unsafe {
-        let mut monitor: MONITORINFO = std::mem::zeroed();
-        monitor.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-        if GetMonitorInfoW(
-            MonitorFromPoint(POINT { x: p.x, y: p.y }, MONITOR_DEFAULTTONEAREST),
-            &mut monitor,
-        ) != 0
-        {
-            let size = pet.window().size();
-            pet.window().set_position(startup_position(
-                monitor.rcWork,
-                size.width as i32,
-                size.height as i32,
-                pet.window().scale_factor(),
-            ));
-        }
+fn refresh_cards(
+    ui: &PocketWindow,
+    store: &mut Store,
+    previews: &HashMap<String, Image>,
+    now: u64,
+) {
+    use slint::Model;
+    let query = ui.get_search_text();
+    let rows = list::rows(
+        store,
+        ui.get_section(),
+        ui.get_searching().then_some(query.as_str()),
+        now,
+        ui.get_editing_id(),
+    );
+    if ui.get_searching() {
+        // A reminder becoming due or a quick capture can reorder search results.
+        // Keep Enter pointed at the displayed selection across that refresh.
+        let current = ui.get_result_index() as usize;
+        let selected = ui
+            .get_cards()
+            .row_data(current)
+            .and_then(|c| rows.iter().position(|&i| i == c.id as usize))
+            .unwrap_or_else(|| current.min(rows.len().saturating_sub(1)));
+        ui.set_result_index(selected as i32);
     }
-}
-
-fn place(ui: &PocketWindow, pet: &PetWindow) {
-    let p = pet.window().position();
-    let scale = pet.window().scale_factor();
-    let w = (448.0 * scale) as i32;
-    let h = (ui.get_panel_height() * scale).round() as i32;
-    unsafe {
-        let mut m: MONITORINFO = std::mem::zeroed();
-        m.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-        if GetMonitorInfoW(
-            MonitorFromPoint(POINT { x: p.x, y: p.y }, MONITOR_DEFAULTTONEAREST),
-            &mut m,
-        ) == 0
-        {
-            return;
-        }
-        let r = m.rcWork;
-        let x = (p.x + (pet.window().size().width as i32 - w) / 2)
-            .clamp(r.left, (r.right - w).max(r.left));
-        let y = if p.y - h >= r.top {
-            p.y - h - 4
+    let mut cards = Vec::with_capacity(rows.len());
+    for i in rows {
+        let key = store
+            .visible_note(i)
+            .images
+            .first()
+            .cloned()
+            .unwrap_or_default();
+        let preview = if key.is_empty() {
+            Image::default()
         } else {
-            p.y + pet.window().size().height as i32 + 4
+            previews
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| store.thumbnail(&key))
         };
-        ui.window().set_position(PhysicalPosition::new(
-            x,
-            y.clamp(r.top, (r.bottom - h).max(r.top)),
-        ));
+        let n = store.visible_note(i);
+        let snap = store.snaps.get(&i);
+        let body = n.summary();
+        cards.push(CardData {
+            id: i as i32,
+            multiline: body.contains('\n')
+                || body
+                    .chars()
+                    .nth(if n.images.is_empty() { 17 } else { 14 })
+                    .is_some(),
+            snap_ready: snap.is_some(),
+            snap_running: snap.is_some_and(|s| s.running),
+            snap_layers: snap.map(|s| s.layers.clone()).unwrap_or_default(),
+            snap_backdrop: snap.map(|s| s.backdrop.clone()).unwrap_or_default(),
+            snap_x: snap.map_or(0., |s| s.x),
+            snap_y: snap.map_or(0., |s| s.y),
+            snap_width: snap.map_or(0., |s| s.width),
+            snap_height: snap.map_or(0., |s| s.height),
+            frozen_height: store.snap_rects.get(&i).map_or(0., |r| r[3]),
+            dissolving: store.finishing.contains_key(&i),
+            collapsing: store
+                .finishing
+                .get(&i)
+                .is_some_and(|(_, collapse, _)| *collapse),
+            body: body.into(),
+            preview,
+            preview_key: key.into(),
+            has_image: !n.images.is_empty(),
+            image_count: n.images.len() as i32,
+            file_count: n.files.len() as i32,
+            file_name: n
+                .files
+                .first()
+                .map(|file| file.name.as_str())
+                .unwrap_or_default()
+                .into(),
+            done: n.done,
+            due: reminders::is_due(n.remind_at, n.done, now),
+            reminder: if n.done || n.remind_at.is_none() {
+                "".into()
+            } else {
+                reminders::label(n.remind_at, now).into()
+            },
+        });
+    }
+
+    // Structural changes only touch the changed range. In particular, typing
+    // into search must not perform a linear scan for every result.
+    let current = ui.get_cards();
+    if let Some(model) = current.as_any().downcast_ref::<VecModel<CardData>>() {
+        let old_len = model.row_count();
+        let same = |old, new: usize| model.row_data(old).is_some_and(|c| c.id == cards[new].id);
+        let prefix = (0..old_len.min(cards.len()))
+            .take_while(|&i| same(i, i))
+            .count();
+        let suffix = (0..old_len.min(cards.len()) - prefix)
+            .take_while(|&i| same(old_len - 1 - i, cards.len() - 1 - i))
+            .count();
+        if old_len - prefix - suffix > 4 || cards.len() - prefix - suffix > 4 {
+            model.set_vec(cards);
+        } else {
+            for _ in prefix..old_len - suffix {
+                model.remove(prefix);
+            }
+            let len = cards.len();
+            for (row, card) in cards.into_iter().enumerate() {
+                if (prefix..len - suffix).contains(&row) {
+                    model.insert(row, card);
+                } else if model.row_data(row).as_ref() != Some(&card) {
+                    model.set_row_data(row, card);
+                }
+            }
+        }
+    } else {
+        ui.set_cards(ModelRc::new(VecModel::from(cards)));
     }
 }
 fn rgba_image(pixels: &image::RgbaImage) -> Image {
@@ -458,27 +443,25 @@ fn nudge(pet: &PetWindow, message: String) {
 fn reveal(ui: &PocketWindow, pet: &PetWindow) {
     let _ = ui.show();
     place(ui, pet);
-    ui.set_reminder_options(false);
     ui.set_revealed(true);
     ui.invoke_viewed();
-    if !ui.get_task_view() {
-        ui.set_focus_token(ui.get_focus_token() + 1);
+    if diagnostics::isolated() {
+        // Exercise Slint's normal focus chain without taking the desktop focus.
+        ui.window()
+            .dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(true));
+    } else {
+        ui.window()
+            .with_winit_window(|window| window.focus_window());
     }
-    ui.window()
-        .with_winit_window(|window| window.focus_window());
+    ui.invoke_focus_active();
 }
 fn refresh_and_reveal(ui: &PocketWindow, pet: &PetWindow, store: &Rc<RefCell<Store>>) {
-    // Keep the previous model's immutable attachment previews alive while
-    // rebuilding the list. Clearing the bounded thumbnail cache used to decode
-    // every image again once there were more than 48 distinct attachments.
-    let previews = card_previews(ui);
-    ui.set_cards(ModelRc::new(VecModel::from(Vec::<CardData>::new())));
-    sync_with_previews(ui, pet, &mut store.borrow_mut(), &previews);
+    sync(ui, pet, &mut store.borrow_mut());
     ui.set_task_scroll_offset(0.0);
     reveal(ui, pet);
 }
 fn hide(ui: &PocketWindow) {
-    ui.set_menu_open(false);
+    ui.invoke_close_menus();
     if ui.get_zoom_open() {
         ui.invoke_close_image();
     }
@@ -583,32 +566,11 @@ async fn create_drop_target(
             Ok(registration) => Some(registration),
             Err(error) => {
                 ui.set_notice(format!("拖放不可用：{error}").into());
-                toast(&pet, &toast_timer, "拖放不可用 · 查看", false, true);
+                toast(pet, toast_timer, "拖放不可用 · 查看", false, true);
                 None
             }
         },
     )
-}
-// Recover an off-screen pet without relocating it on every tray click.
-fn restore_pet_position(pet: &PetWindow) {
-    let p = pet.window().position();
-    let size = pet.window().size();
-    unsafe {
-        let mut monitor: MONITORINFO = std::mem::zeroed();
-        monitor.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
-        if GetMonitorInfoW(
-            MonitorFromPoint(POINT { x: p.x, y: p.y }, MONITOR_DEFAULTTONEAREST),
-            &mut monitor,
-        ) != 0
-        {
-            let r = monitor.rcWork;
-            pet.window().set_position(PhysicalPosition::new(
-                p.x.clamp(r.left, (r.right - size.width as i32).max(r.left)),
-                p.y.clamp(r.top, (r.bottom - size.height as i32).max(r.top)),
-            ));
-        }
-    }
-    pet.invoke_rail_place();
 }
 fn run() -> Result<()> {
     use winit::platform::windows::WindowAttributesExtWindows;
@@ -664,7 +626,10 @@ fn run() -> Result<()> {
         .backend_name("winit".into())
         .renderer_name("software".into())
         .with_winit_window_attributes_hook(move |attributes| {
-            let attributes = attributes.with_drag_and_drop(false).with_skip_taskbar(true);
+            let attributes = attributes
+                .with_drag_and_drop(false)
+                .with_skip_taskbar(true)
+                .with_active(!snapshot);
             if let Some(owner) = owner {
                 attributes.with_owner_window(owner)
             } else {
@@ -683,18 +648,23 @@ fn run() -> Result<()> {
         data.data = Data::default();
         data.data.notes = vec![
             Note {
+                created_at: Some(reminders::now() - 7_200),
                 text: "回复小王的接口问题".into(),
                 ..Note::default()
             },
             Note {
+                created_at: Some(reminders::now() - 2_400),
                 text: "看一下登录页 PR\ngithub.com/team/pull/42".into(),
                 ..Note::default()
             },
             Note {
+                created_at: Some(reminders::now() - 420),
+                remind_at: Some(reminders::now() + 1800),
                 text: "整理测试结果，发给同事".into(),
                 ..Note::default()
             },
         ];
+        data.data.normalize()?;
         data.buffer.text = "下午帮小王看一下登录接口，\n顺便确认超时重试逻辑。".into();
     }
     let store = Rc::new(RefCell::new(data));
@@ -703,9 +673,38 @@ fn run() -> Result<()> {
     pet_shape::install(&pet)?;
     pet.set_topmost(preferences.topmost);
     ui.set_topmost(preferences.topmost);
-    ui.set_show_done(preferences.show_done);
+    if preferences.show_done && store.borrow().data.notes.iter().any(|n| n.done) {
+        ui.set_section(Section::Completed);
+    }
     let preferences = Rc::new(RefCell::new(preferences));
+    panel::install(&ui, &pet, &store, &preferences);
+    {
+        let state = store.clone();
+        let weak = ui.as_weak();
+        ui.on_copy_text(move |id| {
+            let Some(ui) = weak.upgrade() else { return };
+            let s = state.borrow();
+            let Some(note) = s.data.notes.get(id as usize) else {
+                return;
+            };
+            let edited = ui.get_edit_body();
+            let text = if ui.get_editing_id() == id {
+                edited.as_str()
+            } else {
+                &note.text
+            };
+            if text.trim().is_empty() {
+                ui.set_notice("这条记录没有可复制的文字".into());
+                return;
+            }
+            match arboard::Clipboard::new().and_then(|mut c| c.set_text(text)) {
+                Ok(()) => ui.set_notice("文字已复制".into()),
+                Err(e) => ui.set_notice(format!("无法复制：{e}").into()),
+            }
+        });
+    }
     deletion::install(&ui, &pet, store.clone());
+    attachment_panel::install(&ui, &pet, &store);
     let notice_timer = Rc::new(Timer::default());
     {
         let timer = notice_timer.clone();
@@ -716,6 +715,7 @@ fn run() -> Result<()> {
             };
             let message = ui.get_notice();
             if message.is_empty()
+                || ui.get_notice_open()
                 || message.starts_with("已从备份")
                 || message.starts_with("显示偏好文件损坏")
             {
@@ -765,8 +765,9 @@ fn run() -> Result<()> {
                 return;
             };
             let result = (|| -> Result<Image> {
-                let mut reader = image::ImageReader::open(s.dir.join("images").join(name))?
-                    .with_guessed_format()?;
+                let path = attachments::resolve(&s.dir, "images", name)
+                    .ok_or("图片副本不存在或路径无效")?;
+                let mut reader = image::ImageReader::open(path)?.with_guessed_format()?;
                 let mut limits = image::Limits::default();
                 limits.max_alloc = Some(64 * 1024 * 1024);
                 limits.max_image_width = Some(16384);
@@ -786,6 +787,9 @@ fn run() -> Result<()> {
                     ui.set_menu_open(false);
                     place(&ui, &pet);
                 }
+                Err(e) if ui.get_attachments_open() => {
+                    ui.set_attachment_message(format!("无法查看图片：{e}").into())
+                }
                 Err(e) => ui.set_notice(format!("无法查看图片：{e}").into()),
             }
         });
@@ -797,57 +801,29 @@ fn run() -> Result<()> {
             if let (Some(ui), Some(pet)) = (weak.upgrade(), animal.upgrade()) {
                 ui.set_zoom_open(false);
                 ui.set_zoom_image(Image::default());
-                ui.set_focus_token(ui.get_focus_token() + 1);
+                ui.invoke_focus_active();
                 place(&ui, &pet);
             }
         });
     }
 
-    sync(&ui, &pet, &mut store.borrow_mut());
-    let added_timer = Rc::new(Timer::default());
+    // The panel only needs to update the evening shortcut at the minute boundary.
+    // A note's creation time is formatted once when the detail is opened.
     {
-        let timer = added_timer.clone();
+        let timer = Timer::default();
         let weak = ui.as_weak();
-        let state = store.clone();
         ui.on_time_visibility(move || {
             timer.stop();
-            let Some(ui) = weak.upgrade() else {
-                return;
-            };
-            if !ui.get_revealed() {
-                return;
-            }
-            let refresh = {
+            let Some(ui) = weak.upgrade() else { return };
+            if ui.get_revealed() {
+                panel::refresh_clock(&ui);
                 let weak = weak.clone();
-                let state = state.clone();
-                move || {
-                    use slint::Model;
-                    let Some(ui) = weak.upgrade() else {
-                        return;
-                    };
-                    let cards = ui.get_cards();
-                    if let Some(model) = cards.as_any().downcast_ref::<VecModel<CardData>>() {
-                        let store = state.borrow();
-                        for row in 0..model.row_count() {
-                            let Some(mut card) = model.row_data(row) else {
-                                continue;
-                            };
-                            let Some(note) = store.data.notes.get(card.id as usize) else {
-                                continue;
-                            };
-                            let (relative, exact) =
-                                added_time::labels(note.created_at, reminders::now());
-                            if card.added_relative != relative || card.added_exact != exact {
-                                card.added_relative = relative.into();
-                                card.added_exact = exact.into();
-                                model.set_row_data(row, card);
-                            }
-                        }
+                timer.start(TimerMode::Repeated, Duration::from_secs(60), move || {
+                    if let Some(ui) = weak.upgrade() {
+                        panel::refresh_clock(&ui);
                     }
-                }
-            };
-            refresh();
-            timer.start(TimerMode::Repeated, Duration::from_secs(60), refresh);
+                });
+            }
         });
     }
     let reminder_timer = Rc::new(Timer::default());
@@ -875,76 +851,7 @@ fn run() -> Result<()> {
             );
         });
     }
-    {
-        let weak = ui.as_weak();
-        let animal = pet.as_weak();
-        let state = store.clone();
-        ui.on_choose_reminder(move |preset| {
-            let (Some(ui), Some(pet)) = (weak.upgrade(), animal.upgrade()) else {
-                return;
-            };
-            let mut s = state.borrow_mut();
-            if s.buffer.done && preset != 0 {
-                ui.set_notice("已完成的记录无需提醒".into());
-                return;
-            }
-            let at = match preset {
-                0 => None,
-                1 => Some(reminders::now() + reminders::HALF_HOUR),
-                2 => match reminders::later_today(chrono::Local::now()) {
-                    Some(at) => Some(at),
-                    None => {
-                        ui.set_notice("无法计算提醒时间".into());
-                        return;
-                    }
-                },
-                _ => return,
-            };
-            let old = s.buffer.clone();
-            let before = s.data.clone();
-            s.buffer.remind_at = at;
-            if let Err(error) = s.flush() {
-                s.buffer = old;
-                s.data = before;
-                report(&ui, error);
-                return;
-            }
-            ui.set_reminder_options(false);
-            ui.set_notice("提醒设置已保存".into());
-            sync(&ui, &pet, &mut s);
-            place(&ui, &pet);
-        });
-    }
-    for snooze in [false, true] {
-        let weak = ui.as_weak();
-        let animal = pet.as_weak();
-        let state = store.clone();
-        let action = move |id: i32| {
-            let (Some(ui), Some(pet)) = (weak.upgrade(), animal.upgrade()) else {
-                return;
-            };
-            let mut s = state.borrow_mut();
-            let at = snooze.then(|| reminders::now() + reminders::HALF_HOUR);
-            if let Err(error) = s.set_reminder(id as usize, at) {
-                report(&ui, error);
-                return;
-            }
-            ui.set_notice(
-                if snooze {
-                    "30 分钟后再提醒"
-                } else {
-                    "已知晓，事项仍保留在待办中"
-                }
-                .into(),
-            );
-            sync(&ui, &pet, &mut s);
-        };
-        if snooze {
-            ui.on_snooze(action);
-        } else {
-            ui.on_acknowledge(action);
-        }
-    }
+    panel::install_reminders(&ui, &pet, &store);
     sync(&ui, &pet, &mut store.borrow_mut());
     let save_timer = Rc::new(Timer::default());
     let toast_timer = Rc::new(Timer::default());
@@ -1040,66 +947,22 @@ fn run() -> Result<()> {
         });
     }
     {
-        let weak = ui.as_weak();
-        let state = store.clone();
-        ui.on_show_files(move |id| {
-            let Some(ui) = weak.upgrade() else {
-                return;
-            };
-            let s = state.borrow();
-            if let Some(file) = (if id < 0 {
-                Some(&s.buffer)
-            } else {
-                s.data.notes.get(id as usize)
-            })
-            .and_then(|n| n.files.first())
-            {
-                let result = (|| -> Result<()> {
-                    let base = s.dir.join("files").canonicalize()?;
-                    let target = base.join(&file.path).canonicalize()?;
-                    if !target.starts_with(&base) {
-                        return Err("附件路径无效".into());
-                    }
-                    let folder = target.parent().ok_or("附件目录不可用")?;
-                    let text: Vec<u16> = folder.as_os_str().encode_wide().chain(Some(0)).collect();
-                    use windows::{
-                        core::{w, PCWSTR},
-                        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
-                    };
-                    let result = unsafe {
-                        ShellExecuteW(
-                            None,
-                            w!("open"),
-                            PCWSTR(text.as_ptr()),
-                            PCWSTR::null(),
-                            PCWSTR::null(),
-                            SW_SHOWNORMAL,
-                        )
-                    };
-                    if result.0 as isize <= 32 {
-                        return Err("无法打开附件文件夹".into());
-                    }
-                    Ok(())
-                })();
-                if let Err(error) = result {
-                    ui.set_notice(error.to_string().into());
-                }
-            }
-        });
-    }
-    {
         let state = store.clone();
         let weak = ui.as_weak();
         let timer = save_timer.clone();
         ui.on_draft_edited(move |text| {
-            state.borrow_mut().buffer.text = text.into();
+            let mut s = state.borrow_mut();
+            s.buffer.text = text.into();
+            if let Some(ui) = weak.upgrade() {
+                ui.set_can_save(s.buffer.has_content());
+            }
             let state = state.clone();
             let weak = weak.clone();
             timer.start(
                 TimerMode::SingleShot,
                 Duration::from_millis(600),
                 move || {
-                    if let Err(e) = state.borrow_mut().flush() {
+                    if let Err(e) = state.borrow_mut().flush_input() {
                         if let Some(ui) = weak.upgrade() {
                             report(&ui, e);
                         }
@@ -1117,10 +980,7 @@ fn run() -> Result<()> {
                 return;
             };
             let mut s = state.borrow_mut();
-            if s.buffer.text.trim().is_empty()
-                && s.buffer.images.is_empty()
-                && s.buffer.files.is_empty()
-            {
+            if !s.buffer.has_content() || !panel::commit_editor(&ui, &mut s) {
                 return;
             }
             let editing = s.selected.is_some();
@@ -1128,6 +988,10 @@ fn run() -> Result<()> {
             if !editing {
                 let mut note = s.buffer.clone();
                 note.created_at = Some(reminders::now());
+                if let Err(error) = s.allocate_note_id(&mut note) {
+                    report(&ui, error);
+                    return;
+                }
                 s.data.notes.push(note);
                 s.data.draft = Note::default();
             } else if let Some(i) = s.selected {
@@ -1140,6 +1004,10 @@ fn run() -> Result<()> {
             }
             s.selected = None;
             s.buffer = s.data.draft.clone();
+            panel::reset_detail(&ui);
+            ui.set_section(Section::Pending);
+            ui.set_task_scroll_offset(0.);
+
             if !editing {
                 let id = (s.data.notes.len() - 1) as i32;
                 ui.set_fresh_id(id);
@@ -1169,9 +1037,8 @@ fn run() -> Result<()> {
                     p.set_happy(false);
                 }
             });
-            ui.set_notice("收好啦，继续安心做事吧".into());
-            ui.set_expanded_id(-1);
-            ui.set_focus_token(ui.get_focus_token() + 1);
+            ui.set_notice("已收下".into());
+            ui.invoke_focus_active();
             place(&ui, &pet);
         });
     }
@@ -1243,8 +1110,12 @@ fn run() -> Result<()> {
                 return;
             };
             let mut s = state.borrow_mut();
+            if !panel::commit_editor(&ui, &mut s) {
+                return;
+            }
             match s.undo_capture() {
                 Ok(()) => {
+                    panel::reset_detail(&ui);
                     sync(&ui, &pet, &mut s);
                     ui.set_notice("已撤销快捷收下".into());
                     toast(&pet, &timer, "已撤销", false, false);
@@ -1253,26 +1124,6 @@ fn run() -> Result<()> {
                     ui.set_notice(format!("未撤销：{error}").into());
                     toast(&pet, &timer, "未撤销 · 点击查看", false, true);
                 }
-            }
-        });
-    }
-    {
-        let state = store.clone();
-        let weak = ui.as_weak();
-        let animal = pet.as_weak();
-        ui.on_remove_image(move || {
-            if let (Some(ui), Some(pet)) = (weak.upgrade(), animal.upgrade()) {
-                let mut s = state.borrow_mut();
-                if !s.buffer.files.is_empty() {
-                    s.buffer.files.pop();
-                } else {
-                    s.buffer.images.pop();
-                }
-                if let Err(e) = s.flush() {
-                    report(&ui, e);
-                }
-                sync(&ui, &pet, &mut s);
-                place(&ui, &pet);
             }
         });
     }
@@ -1304,7 +1155,7 @@ fn run() -> Result<()> {
             };
             let i = id as usize;
             let mut s = state.borrow_mut();
-            if s.finishing.contains_key(&i) {
+            if s.finishing.contains_key(&i) || !panel::commit_editor(&ui, &mut s) {
                 return;
             }
             let Some(note) = s.data.notes.get(i) else {
@@ -1315,8 +1166,10 @@ fn run() -> Result<()> {
                     report(&ui, e);
                     return;
                 }
+                panel::reset_detail(&ui);
+                ui.set_notice("已恢复到待办".into());
                 sync(&ui, &pet, &mut s);
-                place(&ui, &pet);
+                ui.invoke_focus_active();
                 return;
             }
             if let Err(e) = s.complete(i) {
@@ -1324,14 +1177,17 @@ fn run() -> Result<()> {
                 return;
             }
             let deadline = s.completion.as_ref().unwrap().deadline;
+            if ui.get_editing_id() == id {
+                ui.set_editing_id(-1);
+                ui.invoke_focus_active();
+            }
 
-            pet.set_can_undo(false);
             let all_done = s.data.notes.iter().all(|n| n.done);
             ui.set_notice(
                 if all_done {
-                    "都收拾好啦"
+                    "待办已全部完成"
                 } else {
-                    "完成一件，轻松一点"
+                    "已完成 1 条待办"
                 }
                 .into(),
             );
@@ -1408,27 +1264,15 @@ fn run() -> Result<()> {
                 return;
             };
             let mut s = state.borrow_mut();
+            if !panel::commit_editor(&ui, &mut s) {
+                return;
+            }
             match s.undo_completion() {
                 Ok(()) => ui.set_notice("已恢复待办和原来的提醒".into()),
                 Err(e) => report(&ui, e),
             }
             sync(&ui, &pet, &mut s);
             place(&ui, &pet);
-        });
-    }
-    {
-        let state = store.clone();
-        let weak = ui.as_weak();
-        ui.on_inline_text(move |id, text| {
-            let Some(ui) = weak.upgrade() else {
-                return;
-            };
-            let mut s = state.borrow_mut();
-            if let Err(e) = s.update_record(id as usize, |note| note.text = text.into()) {
-                report(&ui, e);
-            } else {
-                ui.set_notice("修改已保存".into());
-            }
         });
     }
     {
@@ -1462,129 +1306,13 @@ fn run() -> Result<()> {
     {
         let state = store.clone();
         let weak = ui.as_weak();
-        let animal = pet.as_weak();
-        ui.on_inline_remove(move |id| {
-            let (Some(ui), Some(pet)) = (weak.upgrade(), animal.upgrade()) else {
-                return;
-            };
-            let mut s = state.borrow_mut();
-            if let Err(e) = s.update_record(id as usize, |n| {
-                if !n.files.is_empty() {
-                    n.files.pop();
-                } else {
-                    n.images.pop();
-                }
-            }) {
-                report(&ui, e);
-            }
-            sync(&ui, &pet, &mut s);
-        });
-    }
-    {
-        let state = store.clone();
-        let weak = ui.as_weak();
-        let animal = pet.as_weak();
-        ui.on_inline_reminder(move |id, preset| {
-            let (Some(ui), Some(pet)) = (weak.upgrade(), animal.upgrade()) else {
-                return;
-            };
-            let at = match preset {
-                0 => None,
-                1 => Some(reminders::now() + reminders::HALF_HOUR),
-                2 => reminders::later_today(chrono::Local::now()),
-                _ => return,
-            };
-            let mut s = state.borrow_mut();
-            if let Err(e) = s.set_reminder(id as usize, at) {
-                report(&ui, e);
-            }
-            sync(&ui, &pet, &mut s);
-        });
-    }
-    {
-        let state = store.clone();
-        let weak = ui.as_weak();
-        let animal = pet.as_weak();
-        ui.on_edit(move |id| {
-            if let (Some(ui), Some(pet)) = (weak.upgrade(), animal.upgrade()) {
-                let mut s = state.borrow_mut();
-                let Some(note) = s.data.notes.get(id as usize) else {
-                    return;
-                };
-                ui.set_editing_id(-1);
-                ui.set_reminder_id(-1);
-                if ui.get_expanded_id() == id {
-                    ui.set_expanded_id(-1);
-                    ui.set_focus_token(ui.get_focus_token() + 1);
-                } else {
-                    ui.set_edit_body(note.text.clone().into());
-                    ui.set_expanded_id(id);
-                    if s.undo
-                        .as_ref()
-                        .is_some_and(|undo| undo.index == id as usize)
-                    {
-                        s.undo = None;
-                        pet.set_can_undo(false);
-                        pet.set_toast("".into());
-                    }
-                }
-                sync(&ui, &pet, &mut s);
-                place(&ui, &pet);
-            }
-        });
-    }
-    {
-        let state = store.clone();
-        let settings = preferences.clone();
-        let weak = ui.as_weak();
-        let animal = pet.as_weak();
-        ui.on_fold(move || {
-            if let (Some(ui), Some(pet)) = (weak.upgrade(), animal.upgrade()) {
-                let show_done = !ui.get_show_done();
-                let mut next = settings.borrow().clone();
-                next.show_done = show_done;
-                if let Err(error) = next.save(&state.borrow().dir) {
-                    report(&ui, error);
-                    return;
-                }
-                *settings.borrow_mut() = next;
-                ui.set_show_done(show_done);
-                sync(&ui, &pet, &mut state.borrow_mut());
-                place(&ui, &pet);
-            }
-        });
-    }
-    {
-        let state = store.clone();
-        let weak = ui.as_weak();
-        let animal = pet.as_weak();
-        ui.on_change_view(move |tasks| {
-            if let (Some(ui), Some(pet)) = (weak.upgrade(), animal.upgrade()) {
-                let mut s = state.borrow_mut();
-                if let Err(e) = s.flush() {
-                    report(&ui, e);
-                    return;
-                }
-                if !tasks {
-                    s.selected = None;
-                    s.buffer = s.data.draft.clone();
-                }
-                ui.set_task_view(false);
-                sync(&ui, &pet, &mut s);
-                place(&ui, &pet);
-            }
-        });
-    }
-    {
-        let state = store.clone();
-        let weak = ui.as_weak();
         ui.on_dismiss(move || {
             if let Some(ui) = weak.upgrade() {
-                if let Err(e) = state.borrow_mut().flush() {
-                    report(&ui, e);
-                    return;
+                if panel::save_inputs(&ui, &mut state.borrow_mut()) {
+                    panel::leave_search(&ui);
+                    panel::reset_detail(&ui);
+                    hide(&ui);
                 }
-                hide(&ui);
             }
         });
     }
@@ -1599,16 +1327,15 @@ fn run() -> Result<()> {
                 }
                 return;
             }
-            if let Err(e) = state.borrow_mut().flush() {
-                if let Some(ui) = weak.upgrade() {
+            if let Some(ui) = weak.upgrade() {
+                if !panel::save_inputs(&ui, &mut state.borrow_mut()) {
                     if let Some(pet) = animal.upgrade() {
                         pet.set_desktop_hidden(false);
                         let _ = pet.show();
                         reveal(&ui, &pet);
                     }
-                    report(&ui, e);
+                    return;
                 }
-                return;
             }
             let _ = slint::quit_event_loop();
         });
@@ -1622,7 +1349,6 @@ fn run() -> Result<()> {
                 if ui.get_revealed() {
                     ui.invoke_dismiss();
                 } else {
-                    ui.invoke_change_view(false);
                     refresh_and_reveal(&ui, &pet, &state);
                 }
             }
@@ -1637,7 +1363,7 @@ fn run() -> Result<()> {
                 if ui.get_revealed() {
                     ui.invoke_dismiss();
                 } else {
-                    ui.invoke_change_view(false);
+                    ui.set_section(Section::Pending);
                     refresh_and_reveal(&ui, &pet, &state);
                 }
             }
@@ -1671,11 +1397,29 @@ fn run() -> Result<()> {
         let weak = ui.as_weak();
         let animal = pet.as_weak();
         let drag = dragging.clone();
+        let settings = preferences.clone();
         pet.on_drag_finished(move || {
-            if drag.replace(false) && restore.replace(false) {
-                if let (Some(ui), Some(pet)) = (weak.upgrade(), animal.upgrade()) {
-                    refresh_and_reveal(&ui, &pet, &state);
+            if !drag.replace(false) {
+                return;
+            }
+            let (Some(ui), Some(pet)) = (weak.upgrade(), animal.upgrade()) else {
+                return;
+            };
+            restore_pet_position(&pet);
+            let position = pet.window().position();
+            let mut next = settings.borrow().clone();
+            if next.pet_position != Some([position.x, position.y]) {
+                next.pet_position = Some([position.x, position.y]);
+                match next.save(&state.borrow().dir) {
+                    Ok(()) => *settings.borrow_mut() = next,
+                    Err(e) => {
+                        report(&ui, e);
+                        reveal(&ui, &pet);
+                    }
                 }
+            }
+            if restore.replace(false) {
+                reveal(&ui, &pet);
             }
         });
     }
@@ -1683,17 +1427,32 @@ fn run() -> Result<()> {
         None
     } else {
         let weak = ui.as_weak();
-        match hotkey::Hotkey::register(move || {
+        use hotkey::Shortcut;
+        match hotkey::Hotkey::register(move |key| {
             let weak = weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = weak.upgrade() {
-                    ui.invoke_capture();
+                    match key {
+                        Shortcut::Capture => ui.invoke_capture(),
+                        Shortcut::Record => ui.invoke_tray_action(2),
+                    }
                 }
             });
         }) {
-            Ok(hotkey) => Some(hotkey),
+            Ok((hotkey, failed)) => {
+                if let Some(key) = failed.first() {
+                    let name = if *key == Shortcut::Capture {
+                        "Ctrl+Alt+V"
+                    } else {
+                        "Ctrl+Alt+N"
+                    };
+                    ui.set_notice(format!("{name} 已被占用，可使用托盘菜单").into());
+                    toast(&pet, &toast_timer, "快捷键不可用 · 查看", false, true);
+                }
+                Some(hotkey)
+            }
             Err(error) => {
-                ui.set_notice(format!("Ctrl+Alt+V 注册失败（可能已被占用）：{error}").into());
+                ui.set_notice(format!("无法注册 Ctrl+Alt+V 和 Ctrl+Alt+N：{error}").into());
                 toast(&pet, &toast_timer, "快捷键不可用 · 查看", false, true);
                 None
             }
@@ -1720,9 +1479,21 @@ fn run() -> Result<()> {
                     pet.set_desktop_hidden(false);
                     let _ = pet.show();
                     restore_pet_position(&pet);
-                    pet.window().with_winit_window(|w| w.focus_window());
+                    if !snapshot {
+                        pet.window().with_winit_window(|w| w.focus_window());
+                    }
                     if matches!(action, tray::Action::Record) {
-                        ui.set_task_view(false);
+                        if !panel::save_inputs(&ui, &mut state.borrow_mut()) {
+                            reveal(&ui, &pet);
+                            return;
+                        }
+                        panel::leave_search(&ui);
+                        panel::reset_detail(&ui);
+                        ui.invoke_close_menus();
+                        if ui.get_zoom_open() {
+                            ui.invoke_close_image();
+                        }
+                        ui.set_section(Section::Pending);
                         refresh_and_reveal(&ui, &pet, &state);
                     }
                 }
@@ -1731,18 +1502,21 @@ fn run() -> Result<()> {
                         pet.set_desktop_hidden(false);
                         let _ = pet.show();
                         restore_pet_position(&pet);
-                        pet.window().with_winit_window(|w| w.focus_window());
+                        if !snapshot {
+                            pet.window().with_winit_window(|w| w.focus_window());
+                        }
                     } else {
                         if ui.get_drop_busy() {
                             reveal(&ui, &pet);
                             ui.set_notice("正在收下文件，请稍等再隐藏".into());
                             return;
                         }
-                        if let Err(error) = state.borrow_mut().flush() {
+                        if !panel::save_inputs(&ui, &mut state.borrow_mut()) {
                             reveal(&ui, &pet);
-                            report(&ui, error);
                             return;
                         }
+                        panel::leave_search(&ui);
+                        panel::reset_detail(&ui);
                         pet.set_desktop_hidden(true);
                         pet.invoke_preview_hover(false);
                         hide(&ui);
@@ -1840,7 +1614,8 @@ fn run() -> Result<()> {
             }
         })?;
     }
-    place_at_startup(&pet);
+    let initial_position = preferences.borrow().pet_position;
+    place_at_startup(&ui, &pet, initial_position);
     pet.invoke_rail_updated();
     pet.invoke_rail_place();
     if snapshot {
@@ -1852,6 +1627,9 @@ fn run() -> Result<()> {
         let weak = ui.as_weak();
         let animal = pet.as_weak();
         ui.window().on_winit_window_event(move |_, event| {
+            if snapshot && diagnostics::external_input(event) {
+                return EventResult::PreventDefault;
+            }
             match event {
                 winit::event::WindowEvent::Resized(_) => {
                     let weak = weak.clone();
@@ -1889,18 +1667,6 @@ fn run() -> Result<()> {
                     }
                     return EventResult::PreventDefault;
                 }
-                winit::event::WindowEvent::KeyboardInput { event, .. }
-                    if event.state == winit::event::ElementState::Pressed
-                        && event.logical_key
-                            == winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape) =>
-                {
-                    if let Some(ui) = weak.upgrade() {
-                        if ui.get_task_view() {
-                            ui.invoke_dismiss();
-                            return EventResult::PreventDefault;
-                        }
-                    }
-                }
                 _ => {}
             }
             EventResult::Propagate
@@ -1911,10 +1677,15 @@ fn run() -> Result<()> {
     let initial_pet = pet.as_weak();
     Timer::single_shot(Duration::from_millis(30), move || {
         if let (Some(ui), Some(pet)) = (initial_ui.upgrade(), initial_pet.upgrade()) {
-            place_at_startup(&pet);
+            place_at_startup(&ui, &pet, initial_position);
             place(&ui, &pet);
         }
     });
+    if snapshot && std::env::args().any(|a| a == "--panel-check") {
+        panel_check::start(&ui, &pet, &rail_window, store.clone());
+        slint::run_event_loop_until_quit()?;
+        return Ok(());
+    }
     if snapshot && std::env::args().any(|a| a == "--delete-check") {
         deletion::check(&ui, &pet, store.clone());
         slint::run_event_loop_until_quit()?;
@@ -1970,7 +1741,6 @@ fn run() -> Result<()> {
                 if let Err(e) = result {
                     let _ = fs::write(out.join("snapshot-error.txt"), e.to_string());
                 }
-                ui.set_task_view(true);
                 place(&ui, &pet);
                 let weak = ui.as_weak();
                 let animal = pet.as_weak();
@@ -1979,7 +1749,6 @@ fn run() -> Result<()> {
                         if let Err(e) = snapshot_window(ui.window(), &out.join("tasks.png")) {
                             let _ = fs::write(out.join("snapshot-error.txt"), e.to_string());
                         }
-                        ui.invoke_change_view(false);
                         refresh_and_reveal(&ui, &pet, &state);
                         let weak = ui.as_weak();
                         let animal = pet.as_weak();
@@ -2101,7 +1870,7 @@ fn check_input_flow(ui: &PocketWindow, pet: &PetWindow, store: &Rc<RefCell<Store
         .data
         .notes
         .iter()
-        .filter(|note| ui.get_show_done() || !note.done)
+        .filter(|note| !note.done)
         .count();
     if ui.get_cards().row_count() != expected {
         return Err("reopening did not rebuild the visible card model".into());
@@ -2109,10 +1878,10 @@ fn check_input_flow(ui: &PocketWindow, pet: &PetWindow, store: &Rc<RefCell<Store
     if ui.get_task_scroll_offset() != 0.0 {
         return Err("reopening did not scroll to the first visible card".into());
     }
-    press(ui, "unfinished".into());
+    press(ui, "核对明天的会议时间".into());
     let id = count as i32;
     ui.invoke_edit(id);
-    if ui.get_expanded_id() != id || ui.get_draft() != "unfinished" {
+    if ui.get_expanded_id() != id || ui.get_draft() != "核对明天的会议时间" {
         return Err("inline edit replaced the new-record draft".into());
     }
     if ui.get_editing_id() != -1 {
@@ -2124,15 +1893,17 @@ fn check_input_flow(ui: &PocketWindow, pet: &PetWindow, store: &Rc<RefCell<Store
     if ui.get_edit_body() == before {
         return Err("inline editor did not receive keyboard input".into());
     }
-    ui.set_edit_body("edited in place".into());
-    ui.invoke_inline_text(id, "edited in place".into());
+    ui.set_edit_body("把新版接口说明发给小王".into());
+    ui.invoke_inline_text(id, "把新版接口说明发给小王".into());
+    snapshot_window(ui.window(), &store.borrow().dir.join("inline-edit.png"))?;
+    ui.invoke_finish_edit();
     let saved = Store::load(store.borrow().dir.clone())?;
-    if saved.data.notes[id as usize].text != "edited in place"
-        || store.borrow().buffer.text != "unfinished"
+    if saved.data.notes[id as usize].text != "把新版接口说明发给小王"
+        || store.borrow().buffer.text != "核对明天的会议时间"
     {
         return Err("inline edit did not persist independently".into());
     }
-    snapshot_window(ui.window(), &store.borrow().dir.join("inline-edit.png"))?;
+    snapshot_window(ui.window(), &store.borrow().dir.join("detail.png"))?;
     ui.invoke_edit(id);
     {
         let mut s = store.borrow_mut();
@@ -2148,7 +1919,7 @@ fn check_input_flow(ui: &PocketWindow, pet: &PetWindow, store: &Rc<RefCell<Store
     }
     press(ui, Key::Escape.into());
     let saved = Store::load(store.borrow().dir.clone())?;
-    if saved.data.draft.text != "unfinished" || ui.get_revealed() {
+    if saved.data.draft.text != "核对明天的会议时间" || ui.get_revealed() {
         return Err("Escape did not preserve draft".into());
     }
     Ok(())
@@ -2226,7 +1997,9 @@ fn run_completion_check(ui: &PocketWindow, pet: &PetWindow, state: Rc<RefCell<St
     let state_check = state.clone();
     let prepared = Rc::new(Cell::new(false));
     let prepared_check = prepared.clone();
-    Timer::single_shot(Duration::from_millis(100), move || {
+    // Debug image encoding and the first software frame can exceed 100 ms.
+    // Inspect running layers at the same time as the first dust screenshot.
+    Timer::single_shot(Duration::from_millis(420), move || {
         if let Some(ui) = weak.upgrade() {
             let s = state_check.borrow();
             prepared_check.set(
@@ -2336,7 +2109,7 @@ fn start_reminder_check(ui: &PocketWindow, pet: &PetWindow, state: Rc<RefCell<St
             return;
         }
         let _ = snapshot_window(pet.window(), &out.join("reminder-pet.png"));
-        ui.invoke_change_view(true);
+        ui.set_section(Section::Pending);
         refresh_and_reveal(&ui, &pet, &state);
         let weak = ui.as_weak();
         let animal = pet.as_weak();
@@ -2496,7 +2269,7 @@ fn main() {
             eprintln!("检查失败：{e}");
             std::process::exit(1);
         }
-        let msg: Vec<u16> = format!("Slint 预览启动失败：{e}")
+        let msg: Vec<u16> = format!("口袋启动失败：{e}")
             .encode_utf16()
             .chain(Some(0))
             .collect();

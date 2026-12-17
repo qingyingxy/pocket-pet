@@ -267,8 +267,10 @@ mod tests {
                 assert!(!ptr.is_null());
                 std::ptr::copy_nonoverlapping(self.bytes.as_ptr(), ptr.cast(), self.bytes.len());
                 let _ = GlobalUnlock(global);
-                let mut medium = STGMEDIUM::default();
-                medium.tymed = TYMED_HGLOBAL.0 as u32;
+                let mut medium = STGMEDIUM {
+                    tymed: TYMED_HGLOBAL.0 as u32,
+                    ..STGMEDIUM::default()
+                };
                 medium.u.hGlobal = global;
                 Ok(medium)
             }

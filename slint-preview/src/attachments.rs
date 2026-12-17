@@ -6,6 +6,18 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+// Drop imports keep the source name after a per-batch integer prefix.
+// Internally generated screenshot IDs and directory names aren't search terms.
+pub(super) fn image_name(relative: &str) -> Option<&str> {
+    let path = Path::new(relative);
+    if path.parent()?.as_os_str().is_empty() {
+        return None;
+    }
+    let (index, name) = path.file_name()?.to_str()?.split_once('-')?;
+    (!index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()) && !name.is_empty())
+        .then_some(name)
+}
+
 pub(super) fn resolve(dir: &Path, kind: &str, relative: &str) -> Option<PathBuf> {
     if !matches!(kind, "images" | "files")
         || relative.is_empty()
@@ -63,6 +75,13 @@ pub(super) fn remove(dir: &Path, kind: &str, relative: &str, protected: &HashSet
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn imported_images_use_original_names() {
+        assert_eq!(image_name("batch/0-登录-1.png"), Some("登录-1.png"));
+        assert_eq!(image_name("123456.png"), None);
+        assert_eq!(image_name("batch/img.png"), None);
+    }
+
     #[test]
     fn nested_copies_respect_references_traversal_and_junctions() {
         let stamp = std::time::SystemTime::now()

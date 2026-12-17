@@ -1,15 +1,88 @@
 <!doctype html>
 <html lang="zh-CN">
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pocket Pet · 示例演示</title>
-<style>
-*{box-sizing:border-box}body{margin:0;background:#f5efe6;color:#594536;font:16px system-ui,sans-serif}main{max-width:1040px;margin:auto;padding:32px 20px}h1{font-size:32px;margin:0 0 10px}p{line-height:1.7;color:#806b5b}nav{display:flex;gap:8px;flex-wrap:wrap;margin:22px 0}button{border:1px solid #decabb;border-radius:24px;padding:10px 18px;background:#fffaf4;color:#665040;cursor:pointer;font:inherit}button[aria-pressed=true]{background:#a8512c;color:white}button:focus-visible{outline:3px solid #a8512c;outline-offset:3px}figure{margin:0;background:#e8ded0;border-radius:24px;padding:24px;text-align:center;min-height:420px}img{max-width:100%;max-height:66vh;object-fit:contain}figcaption{margin-top:16px;line-height:1.6}small{display:block;margin-top:18px;color:#806b5b}
-</style>
-<main><h1>先收下，忙完再处理。</h1><p>口袋宠物 · Windows 桌面备忘原型</p>
-<nav aria-label="演示步骤"><button aria-pressed="true" data-step="0">1 · 小猫入口</button><button aria-pressed="false" data-step="1">2 · 随手记录</button><button aria-pressed="false" data-step="2">3 · 悬停速览</button><button aria-pressed="false" data-step="3">4 · 完成反馈</button></nav>
-<figure><img id="preview" src="media/pet.png" alt="小猫右上显示示例待办数量"><figcaption id="caption" aria-live="polite">数量放在右上角；零待办时隐藏。</figcaption></figure>
-<small>使用内置示例数据生成的界面快照。这是步骤图示，不是连续录屏；实际桌面显示仍需实机验证。无追踪脚本，无外部网络依赖。</small></main>
-<script>
-const steps=[['pet.png','小猫右上显示示例待办数量','数量放在右上角；零待办时隐藏。'],['record.png','输入和待办处于同一面板','点开即可输入，Enter 收下，待办就在下方。'],['side-rail.png','三个独立的侧边待办卡片','悬停小猫速览，滚轮翻阅，点击打开详情。'],['completion-dust.png','完成记录的像素消散中间帧','完成时像素分层消散，6 秒内可以撤销。']];
-document.querySelectorAll('button[data-step]').forEach(button=>button.addEventListener('click',()=>{const step=steps[Number(button.dataset.step)];const img=document.getElementById('preview');img.src='media/'+step[0];img.alt=step[1];document.getElementById('caption').textContent=step[2];document.querySelectorAll('button[data-step]').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));}));
-</script></html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>口袋宠物 · 使用演示</title>
+  <style>
+    * { box-sizing: border-box }
+    body { background: #fcf9f4; color: #342b26; margin: 0; font: 16px/1.6 "Microsoft YaHei UI",system-ui,sans-serif }
+    main { width: min(1080px, 94%); margin: 0 auto; padding: 24px 12px 32px }
+    header { display: flex; gap: 10px; align-items: center; font-size: 19px; font-weight: 700 }
+    header img { width: 44px }
+    header span { font-weight: 400; margin-left: auto; font-size: 13px; color: #79685c }
+    section { display: grid; grid-template-columns: 4fr 5fr; align-items: center; gap: clamp(30px,6vw,86px); margin-top: 24px }
+    h1 { font-size: clamp(26px,3.5vw,40px); line-height: 1.32; margin: 0 }
+    p { margin: 12px 0 24px; color: #705c4c }
+    nav { display: grid; gap: 3px }
+    button { display: flex; align-items: center; gap: 16px; font: inherit; width: 100%; color: #504034; background: none; border: 0; padding: 12px 16px; text-align: left; border-radius: 12px; cursor: pointer }
+    button:hover { background: #f7efe4 }
+    button:focus-visible, a:focus-visible { outline: 3px solid #b94c21; outline-offset: 2px }
+    button[aria-pressed="true"] { background: #ffe7d3; color: #993a16; font-weight: 700 }
+    button span { font-variant-numeric: tabular-nums; font-size: 12px; color: #886850 }
+    kbd { font: inherit; font-size: 12px; border: 1px solid #e4d3c5; padding: 2px 7px; background: #fffdf9; border-radius: 6px; margin-left: auto; color: #795e4a }
+    figure { margin: 0; min-width: 0 }
+    .stage { display: grid; grid-template-rows: minmax(0,1fr); grid-template-columns: minmax(0,1fr); place-items: center; height: clamp(460px,70vh,630px); border-radius: 28px; padding: 15px; background: radial-gradient(ellipse at 50% 10%,#ffecd5 0,#f5dfc7 73%,#edd8c3 100%) }
+    #preview { width: 100%; height: 100%; min-height: 0; min-width: 0; object-fit: scale-down; filter: drop-shadow(0 14px 18px #7f44121f) }
+    figcaption { padding: 16px 5px 0; color: #624836; min-height: 72px }
+    footer { border-top: 1px solid #ebdfd4; margin-top: 20px; padding-top: 16px; color: #79685c; font-size: 13px }
+    a { color: #a3421b }
+    @media(max-width: 750px) {
+      section { grid-template-columns: 1fr; gap: 18px }
+      nav { display: flex; flex-wrap: wrap; gap: 4px }
+      button { width: auto; padding: 7px 12px; background: #f7efe4; font-size: 14px }
+      button span,kbd { display: none }
+      p { margin-bottom: 16px }
+      .stage { height: min(117vw, 530px); padding: 6px }
+      header span { font-size: 12px }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header><img src="../slint-preview/ui/cat.svg" alt="">口袋宠物<span>Windows 桌面备忘</span></header>
+    <section>
+      <div>
+        <h1>先收下，忙完再处理。</h1>
+        <p>点一下小猫，记下要回复的问题、截图或文件。切换下方步骤，看看怎样把它们找回来。</p>
+        <nav aria-label="演示步骤">
+          <button aria-pressed="true" data-image="record" data-alt="输入区下方列出三条待办，其中一条设了提醒" data-caption="按 Ctrl+Alt+N 打开口袋，Enter 收下。点击左上角的“待办”切换列表。"><span>01</span>随手记录<kbd>Ctrl + Alt + N</kbd></button>
+          <button aria-pressed="false" data-image="pet" data-alt="桌面小猫右上角的数字 3 表示还有三条待办" data-caption="数字表示待办总数。拖动小猫可调整位置，松手后自动记住。"><span>02</span>桌面小猫</button>
+          <button aria-pressed="false" data-image="side-rail" data-alt="中间的卡片用橙色标出当前记录，右下角显示第 2 条，共 4 条" data-caption="悬停小猫后滚轮翻阅，点正文进入详情，写了一半的草稿会保留。"><span>03</span>侧边速览</button>
+          <button aria-pressed="false" data-image="search" data-alt="搜索「登录」，找到一条待办和一条带附件的已完成记录" data-caption="多个关键词用空格分开，也可以搜索附件名。在口袋里用 ↑ ↓ 选择结果，Enter 展开，再按一次进入编辑。"><span>04</span>查找记录<kbd>Ctrl + F</kbd></button>
+          <button aria-pressed="false" data-image="custom-reminder" data-alt="提醒对话框可选今天、明天、一周后，也可直接输入日期和时间" data-caption="记录时或事后都能设置提醒。选今天、明天、一周后，或填写具体日期与时间。"><span>05</span>设置提醒</button>
+          <button aria-pressed="false" data-image="attachments" data-alt="附件列表中有两张图片和一份 PDF，可逐项预览、定位或移除" data-caption="按名称预览或定位附件。确认移除只解除关联，原文件不受影响。"><span>06</span>管理附件</button>
+          <button aria-pressed="false" data-image="completion-dust" data-alt="完成的卡片逐渐消散，底部出现撤销完成按钮" data-caption="点圆圈即可完成。6 秒内可以撤销并恢复原提醒，之后仍可从已完成列表恢复待办。"><span>07</span>完成与撤销</button>
+        </nav>
+      </div>
+      <figure>
+        <div class="stage"><img id="preview" src="media/record.png" alt="输入区下方列出三条待办，其中一条设了提醒"></div>
+        <figcaption aria-live="polite">按 Ctrl+Alt+N 打开口袋，Enter 收下。点击左上角的“待办”切换列表。</figcaption>
+      </figure>
+    </section>
+    <footer>截图来自本地示例数据。选中任一步骤后按方向键切换，也可以查看 <a href="DEMO.md">图文说明</a>。</footer>
+  </main>
+  <script>
+    const steps = Array.from(document.querySelectorAll('nav button'));
+    const preview = document.querySelector('#preview');
+    const caption = document.querySelector('figcaption');
+    function selectStep(active) {
+      steps.forEach(step => step.setAttribute('aria-pressed', String(step === active)));
+      preview.src = 'media/' + active.dataset.image + '.png';
+      preview.alt = active.dataset.alt;
+      caption.textContent = active.dataset.caption;
+    }
+    steps.forEach((step, i) => {
+      step.addEventListener('click', () => selectStep(step));
+      step.addEventListener('keydown', event => {
+        const move = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 }[event.key];
+        if (move === undefined) return;
+        event.preventDefault();
+        const next = steps[(i + move + steps.length) % steps.length];
+        selectStep(next);
+        next.focus();
+      });
+    });
+  </script>
+</body>
+</html>

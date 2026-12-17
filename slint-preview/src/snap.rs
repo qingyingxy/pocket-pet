@@ -40,7 +40,12 @@ pub fn split(source: RgbaImage, seed: u32) -> Split {
         // The cream card surface dissolves separately so its area does not
         // overwhelm the much smaller text, icons and image details.
         let cream = [
-            [248u8, 244, 238],
+            // Match the panel, fresh, due and rail surfaces in app.slint.
+            [255u8, 254, 253],
+            [255, 237, 218],
+            [255, 241, 229],
+            [255, 250, 245],
+            [248, 244, 238],
             [250, 248, 244],
             [244, 238, 229],
             [245, 229, 206],

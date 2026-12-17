@@ -550,7 +550,12 @@ fn native_snapshot(pet: &PetWindow, path: &Path) -> Result<RgbaImage> {
             }
             let mut bytes = bytes.ok_or("无法截取原生窗口像素")?;
             let reference = pet.window().take_snapshot()?;
-            for (pixel, mask) in bytes.chunks_exact_mut(4).zip(reference.as_slice()) {
+            for (pixel, mask) in bytes
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(reference.as_slice())
+            {
                 pixel.swap(0, 2);
                 pixel[3] = if mask.a == 0 { 0 } else { 255 };
                 if mask.a == 0 {
@@ -641,7 +646,6 @@ pub fn check(ui: &PocketWindow, pet: &PetWindow, out: PathBuf) {
                     }
                     13 => {
                         use slint::platform::{PointerEventButton, WindowEvent};
-                        pet.window().with_winit_window(|w| w.focus_window());
                         let position = slint::LogicalPosition::new(60., 50.);
                         pet.window()
                             .dispatch_event(WindowEvent::PointerMoved { position });
